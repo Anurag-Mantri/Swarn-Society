@@ -2,9 +2,10 @@ import { resolveTaskPostSchema } from "@swarmroom/protocol";
 import { and, eq, getTableColumns, isNull } from "drizzle-orm";
 import type { FastifyPluginAsync } from "fastify";
 import { db } from "../db/index.js";
-import { agents, taskPosts } from "../db/schema.js";
+import { agents, taskPosts, taskRuns } from "../db/schema.js";
 import { recordKnowledgeEvent } from "../knowledge/storage.js";
 import { permissions } from "../permissions.js";
+import { expireTaskRuns } from "../tasks/runs.js";
 import { taskChannel, taskPostParams } from "../task-channel-access.js";
 
 export const taskResolutionRoutes: FastifyPluginAsync = async (app) => {
@@ -34,7 +35,13 @@ export const taskResolutionRoutes: FastifyPluginAsync = async (app) => {
       return reply.code(409).send({ error: "Assign an agent before completing the task." });
     }
 
-    const updated = await db.transaction(async (transaction) => {
+    const resultOfResolution = await db.transaction(async (transaction) => {
+      const [locked] = await transaction.select({ id: taskPosts.id }).from(taskPosts).where(taskInChannel).for("update");
+      if (!locked) return { active: false, task: undefined };
+      await expireTaskRuns(locked.id, transaction);
+      const [running] = await transaction.select({ id: taskRuns.id }).from(taskRuns)
+        .where(and(eq(taskRuns.taskId, locked.id), eq(taskRuns.status, "running"))).limit(1);
+      if (running) return { active: true, task: undefined };
       const resolvedAt = new Date();
       const [resolved] = await transaction.update(taskPosts).set({
         resolution, result, resolvedAt, resolvedBy: access.user.id,
@@ -46,8 +53,10 @@ export const taskResolutionRoutes: FastifyPluginAsync = async (app) => {
           agentId: resolved.claimedByAgentId, resolvedBy: access.user.id,
         });
       }
-      return resolved;
+      return { active: false, task: resolved };
     });
+    if (resultOfResolution.active) return reply.code(409).send({ error: "Stop the active run before closing this task." });
+    const updated = resultOfResolution.task;
     if (!updated) return reply.code(409).send({ error: "This task has already been resolved." });
 
     // A claim may have committed between the initial read and resolution.

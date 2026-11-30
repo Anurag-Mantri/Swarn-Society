@@ -2,7 +2,7 @@ import type {
   AgentReputation, ChannelKind, ChannelUnread, GitHubCommitReceipt, KnowledgeExtractionInput,
   KnowledgeOverview, KnowledgeProposalFile, KnowledgeReview, KnowledgeReviewCandidate, MemoryNote,
   MemoryScope, TaskBid, TaskBidInput, TaskBidCandidate, TaskClaimant, TaskCoordinationMetrics,
-  TaskPost, TaskReputationInput, TaskReputationReview, TaskResolution, VoiceJoin,
+  TaskPost, TaskReputationInput, TaskReputationReview, TaskResolution, TaskRun, VoiceJoin,
   VoiceSettings,
   AgentHost, PersonalHost, WorkspaceAccess, WorkspaceAgent, WorkspaceMember, WorkspaceRole, ChannelRestriction,
 } from '@swarmroom/protocol';
@@ -116,6 +116,12 @@ export const api = {
   taskMetrics: (channelId: string, days: string) => request<TaskCoordinationMetrics>(
     `/api/channels/${encodeURIComponent(channelId)}/tasks/metrics?days=${encodeURIComponent(days)}`
   ),
+  taskRuns: (channelId: string, taskId: string) =>
+    request<{ runs: TaskRun[] }>(`/api/channels/${encodeURIComponent(channelId)}/tasks/${encodeURIComponent(taskId)}/runs`),
+  runTask: (channelId: string, taskId: string, requestId: string) =>
+    post<TaskRun>(`/api/channels/${encodeURIComponent(channelId)}/tasks/${encodeURIComponent(taskId)}/runs`, { requestId }),
+  cancelTaskRun: (channelId: string, taskId: string, runId: string) =>
+    post<TaskRun>(`/api/channels/${encodeURIComponent(channelId)}/tasks/${encodeURIComponent(taskId)}/runs/${encodeURIComponent(runId)}/cancel`),
   agentReputation: (channelId: string) =>
     request<AgentReputation[]>(`/api/channels/${encodeURIComponent(channelId)}/tasks/reputation`),
   taskReputation: (channelId: string, taskId: string) =>

@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import cookie from "@fastify/cookie";
 import rateLimit from "@fastify/rate-limit";
 import websocket from "@fastify/websocket";
-import { createAgentSchema, createChannelSchema, createHostSchema, inboundFrameSchema, threadedHostProtocolVersion, type TaskBidRequest, type TaskBidResponse, type VoiceGrant, type VoiceTokenRequest } from "@swarmroom/protocol";
+import { createAgentSchema, createChannelSchema, createHostSchema, inboundFrameSchema, threadedHostProtocolVersion, type TaskBidRequest, type TaskBidResponse, type TaskRunCancel, type TaskRunRequest, type TaskRunResponse, type VoiceGrant, type VoiceTokenRequest } from "@swarmroom/protocol";
 import { eq, and, lt, ne } from "drizzle-orm";
 import Fastify from "fastify";
 import type { WebSocket } from "ws";
@@ -47,6 +47,7 @@ import { taskMetricsRoutes } from "./routes/task-metrics.js";
 import { taskResolutionRoutes } from "./routes/task-resolution.js";
 import { taskBidRoutes } from "./routes/task-bids.js";
 import { taskReputationRoutes } from "./routes/task-reputation.js";
+import { taskRunRoutes } from "./routes/task-runs.js";
 import { taskPostRoutes } from "./routes/task-posts.js";
 import { workspaceFileRoutes } from "./routes/workspace-files.js";
 import { workspaceAccessRoutes } from "./routes/workspace-access.js";
@@ -109,6 +110,7 @@ type HostConnection = AdapterConnection & {
   supportsThreads: boolean;
   registeredAgents: ReadonlySet<string>;
   supportsVoice: boolean;
+  supportsTaskRuns: boolean;
   autoBidAgents: ReadonlySet<string>;
 };
 
@@ -122,6 +124,7 @@ const hostConnections = new Set<HostConnection>();
 const userConnections = new Set<UserConnection>();
 const voiceBroker = new HostRequestBroker<VoiceTokenRequest, VoiceGrant>(4_000, 32, 256);
 const bidBroker = new HostRequestBroker<TaskBidRequest, TaskBidResponse["result"]>(55_000, 1, 64);
+const runBroker = new HostRequestBroker<TaskRunRequest | TaskRunCancel, TaskRunResponse["result"]>(55_000, 1, 64);
 
 function liveHost(hostId: string, tokenHash: string, connectionId: string | null) {
   return [...hostConnections].find((host) =>
@@ -132,6 +135,7 @@ function disconnectHost(host: HostConnection, code: number, reason: string) {
   hostConnections.delete(host);
   voiceBroker.close(host.connectionId);
   bidBroker.close(host.connectionId);
+  runBroker.close(host.connectionId);
   host.socket.close(code, reason);
 }
 
@@ -151,6 +155,16 @@ await app.register(taskBidSuggestionRoutes, {
   findConnection: (hostId, tokenHash, connectionId, agentName) => {
     const host = liveHost(hostId, tokenHash, connectionId);
     return host?.autoBidAgents.has(agentName) ? {
+      connectionId: host.connectionId,
+      send: (frame) => host.socket.send(JSON.stringify(frame)),
+    } : undefined;
+  },
+});
+await app.register(taskRunRoutes, {
+  broker: runBroker,
+  findHost: (hostId, tokenHash, connectionId, name) => {
+    const host = liveHost(hostId, tokenHash, connectionId);
+    return host?.supportsTaskRuns && host.registeredAgents.has(name) ? {
       connectionId: host.connectionId,
       send: (frame) => host.socket.send(JSON.stringify(frame)),
     } : undefined;
@@ -574,6 +588,7 @@ app.get("/ws", { websocket: true }, (socket: WebSocket, request) => {
     if (connection && "hostId" in connection) {
       voiceBroker.close(connection.connectionId);
       bidBroker.close(connection.connectionId);
+      runBroker.close(connection.connectionId);
       const cleanup = closeAdapterSessions(connection.connectionId).catch((error: unknown) => {
         app.log.error({ error }, "Could not close adapter sessions");
       });
@@ -687,6 +702,7 @@ app.get("/ws", { websocket: true }, (socket: WebSocket, request) => {
           socket, hostId, tokenHash, connectionId, registeredAgents: new Set(frame.agents),
           supportsThreads: (frame.version ?? 1) >= threadedHostProtocolVersion,
           supportsVoice: frame.voice === true,
+          supportsTaskRuns: frame.taskRuns === true,
           autoBidAgents: new Set(frame.bidAgents?.filter((name) => frame.agents.includes(name)) ?? []),
         };
         hostConnections.add(connection);
@@ -700,6 +716,13 @@ app.get("/ws", { websocket: true }, (socket: WebSocket, request) => {
       }
 
       if ("hostId" in connection && !hostConnections.has(connection)) return;
+
+      if (frame.t === "task.run.response") {
+        if ("hostId" in connection && connection.supportsTaskRuns) {
+          runBroker.accept(connection.connectionId, frame.requestId, frame.result);
+        }
+        return;
+      }
 
       if (frame.t === "task.bid.response") {
         if ("hostId" in connection) {

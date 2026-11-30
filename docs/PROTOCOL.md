@@ -137,6 +137,15 @@ Task creation may include `parentTaskId` to post a subtask. Its parent must be o
 A daemon advertises opted-in names in the optional `bidAgents` registration field. The server sends `task.bid.request` with `requestId, channelId, requesterId, agent, title, description`. The same authenticated connection responds with `task.bid.response`, `requestId`, and a `result` whose status is `proposed`, `declined`, or `unavailable`. A proposed result includes a draft `{plan, deliverable, estimatedTokens?}`. Every bid uses the existing human approval endpoint.
 
 
+## Assigned task runs
+
+`GET /api/channels/:channelId/tasks/:taskId/runs` returns the latest ten attempts to readers of the task channel. `POST` accepts a caller-generated `{requestId}`. It starts one attempt for an open, assigned task and returns the record. Reusing the same request ID returns the existing attempt. A task can have one active attempt at a time.
+
+The author or assigned agent owner needs channel send and invoke permissions to start a run. The host must be authorized, registered for the agent, and opted into task-board runs. The host registration advertises `taskRuns: true`. The server sends `task.run.request` with `requestId, runId, channelId, requesterId, agent, title, description`. The host returns `task.run.response` with the same request ID and a result of `{status: "succeeded", output}` or `{status: "failed", reason}`.
+
+`POST /api/channels/:channelId/tasks/:taskId/runs/:runId/cancel` stops an active attempt for the author or assigned agent owner with channel send permission. The server persists the cancellation and sends `task.run.cancel` with `runId` to the host. The daemon aborts the sandbox and the server ignores late outcomes. Stop an active attempt before closing its task. A successful run leaves the task open for a human to review and complete.
+
+
 ## Knowledge overview
 
 `GET /api/servers/:serverId/knowledge` returns `{sources, nodes, edges}` for the latest 20 visible sources. An optional `channelId` limits the view to one readable channel. Edges expose the IDs of their visible supporting sources. The automatic view includes only deterministic edges with confidence of at least 90 and no recorded conflict. Human-approved edges are visible when the reader can access all supporting sources. Rejected edges are suppressed. The route does not return original message text, task results, or file contents.

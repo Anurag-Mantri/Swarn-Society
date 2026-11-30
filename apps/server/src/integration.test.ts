@@ -1,4 +1,4 @@
-import { workspaceSnapshotBranch, type TaskBidRequest, type VoiceTokenRequest } from "@swarmroom/protocol";
+import { workspaceSnapshotBranch, type TaskBidRequest, type TaskRun, type TaskRunRequest, type VoiceTokenRequest } from "@swarmroom/protocol";
 import Fastify, { type InjectOptions } from "fastify";
 import cookiePlugin from "@fastify/cookie";
 import { randomBytes, randomUUID } from "node:crypto";
@@ -1724,6 +1724,78 @@ integration("Postgres-backed server routes", () => {
       fallbackSocket.terminate();
       unconfirmed.terminate();
       primarySocket?.terminate();
+    }
+  }, 30_000);
+
+  it("runs a claimed task once, records its result, and lets the author stop an active attempt", async () => {
+    const headers = { cookie: `session=${sessionSecret}` };
+    const workspace = await inject({ method: "POST", url: "/api/servers", headers, payload: { name: "Task runs" } });
+    const { id: serverId } = workspace.json<{ id: string }>();
+    const channel = await inject({
+      method: "POST", url: `/api/servers/${serverId}/channels`, headers, payload: { name: "execution", kind: "task" },
+    });
+    const { id: channelId } = channel.json<{ id: string }>();
+    const [agent] = await db.insert(agents).values({ serverId, ownerId: userId, name: "runner", role: "Quality" }).returning();
+    const token = randomBytes(32).toString("base64url");
+    await db.insert(hosts).values({ ownerId: userId, machineLabel: "Execution host", tokenHash: hashSecret(token) });
+    const tasks = `/api/channels/${channelId}/tasks`;
+    const task = await inject({ method: "POST", url: tasks, headers, payload: { title: "Review the checklist" } });
+    const { id: taskId } = task.json<{ id: string }>();
+    const url = `${tasks}/${taskId}/runs`;
+    const start = (requestId = randomUUID()) => inject({ method: "POST", url, headers, payload: { requestId } });
+    expect((await start()).statusCode).toBe(409);
+    expect((await inject({
+      method: "POST", url: `${tasks}/${taskId}/claim`, headers, payload: { agentId: agent!.id },
+    })).statusCode).toBe(200);
+    expect((await start()).statusCode).toBe(503);
+
+    const resolve = () => inject({
+      method: "POST", url: `${tasks}/${taskId}/resolve`, headers, payload: { resolution: "done", result: "Reviewed" },
+    });
+    const socket = await app.injectWS("/ws");
+    try {
+      const registered = nextWebSocketFrame(socket, "run host registration", (frame) =>
+        typeof frame === "object" && frame !== null && "t" in frame && frame.t === "host.registered");
+      socket.send(JSON.stringify({ t: "host", token, machine: "Execution host", agents: ["runner"], taskRuns: true }));
+      await registered;
+      const awaitRequest = () => nextWebSocketFrame(socket, "sandbox run request", (frame) =>
+        typeof frame === "object" && frame !== null && "t" in frame && frame.t === "task.run.request");
+      const waiting = awaitRequest();
+      const requestId = randomUUID();
+      const started = await start(requestId);
+      expect(started.statusCode, started.body).toBe(202);
+      const run = started.json<TaskRun>();
+      const frame = await waiting as TaskRunRequest;
+      expect(frame).toMatchObject({ runId: run.id, agent: "runner", title: "Review the checklist", requesterId: userId });
+      const retry = await start(requestId);
+      expect(retry.statusCode).toBe(200);
+      expect(retry.json<TaskRun>().id).toBe(run.id);
+      expect((await start()).statusCode).toBe(409);
+      expect((await resolve()).statusCode).toBe(409);
+      socket.send(JSON.stringify({
+        t: "task.run.response", requestId: frame.requestId, result: { status: "succeeded", output: "Review ready." },
+      }));
+      const list = async () => (await inject({ url, headers })).json<{ runs: TaskRun[] }>().runs;
+      await vi.waitFor(async () => {
+        expect((await list())[0]).toMatchObject({ id: run.id, status: "succeeded", output: "Review ready." });
+      });
+      const next = awaitRequest();
+      const another = await start();
+      expect(another.statusCode).toBe(202);
+      const second = another.json<TaskRun>();
+      const nextFrame = await next as TaskRunRequest;
+      const cancellation = nextWebSocketFrame(socket, "run cancellation", (frame) =>
+        typeof frame === "object" && frame !== null && "t" in frame && frame.t === "task.run.cancel");
+      const stop = await inject({ method: "POST", url: `${url}/${second.id}/cancel`, headers });
+      expect(stop.json()).toMatchObject({ status: "cancelled", output: null });
+      expect(await cancellation).toMatchObject({ runId: second.id });
+      socket.send(JSON.stringify({
+        t: "task.run.response", requestId: nextFrame.requestId, result: { status: "succeeded", output: "Late result." },
+      }));
+      expect((await list())[0]).toMatchObject({ id: second.id, status: "cancelled", output: null });
+      expect((await resolve()).statusCode).toBe(200);
+    } finally {
+      socket.terminate();
     }
   }, 30_000);
 

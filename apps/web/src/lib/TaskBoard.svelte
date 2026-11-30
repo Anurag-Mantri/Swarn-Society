@@ -4,6 +4,7 @@
   import type { TaskClaimant, TaskPost, TaskResolution } from '@swarmroom/protocol';
   import { api, ApiError } from './api';
   import AgentReputation from './AgentReputation.svelte';
+  import TaskRuns from './TaskRuns.svelte';
   import TaskReview from './TaskReview.svelte';
   import TaskBids from './TaskBids.svelte';
   import TaskMetrics from './TaskMetrics.svelte';
@@ -169,6 +170,11 @@
           {#if task.createdBy === currentUser}
             <button type="button" disabled={busy} onclick={() => startResolution(task, 'cancelled')}>Cancel task</button>
           {/if}
+        {/if}
+        {#if task.claimedByAgentId}
+          <TaskRuns {channelId} taskId={task.id}
+            canRun={!task.resolution && (task.createdBy === currentUser || agents.some(({ id }) => id === task.claimedByAgentId))}
+            onUseOutput={(output) => { startResolution(task, 'done'); resolutionNotes = output.slice(0, 4000); }} />
         {/if}
         {#if closingTask?.id === task.id && !task.resolution}
           <form onsubmit={resolve}>

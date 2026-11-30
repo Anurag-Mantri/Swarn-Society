@@ -7,12 +7,14 @@ const environmentSchema = z.object({
   SWARMROOM_CONTROL_PLANE_URL: z.string().url(),
   SWARMROOM_MACHINE: z.string().trim().min(1).max(100),
   SWARMROOM_AGENTS: z.string().trim().min(1),
+  SWARMROOM_TASK_RUNS: z.enum(["true", "false"]).optional(),
 });
 
 export interface DaemonConfig {
   controlPlaneUrl: URL;
   machine: string;
   agents: string[];
+  taskRuns?: boolean;
 }
 
 export interface SandboxConfig {
@@ -85,6 +87,7 @@ export function loadDaemonConfig(env: NodeJS.ProcessEnv): DaemonConfig {
     SWARMROOM_CONTROL_PLANE_URL: env.SWARMROOM_CONTROL_PLANE_URL,
     SWARMROOM_MACHINE: env.SWARMROOM_MACHINE,
     SWARMROOM_AGENTS: env.SWARMROOM_AGENTS,
+    SWARMROOM_TASK_RUNS: env.SWARMROOM_TASK_RUNS,
   });
   if (!parsed.success) {
     throw new Error("Daemon configuration is invalid. Set the control plane URL, machine name, and agent list.");
@@ -103,7 +106,7 @@ export function loadDaemonConfig(env: NodeJS.ProcessEnv): DaemonConfig {
     throw new Error("SWARMROOM_AGENTS must contain between 1 and 100 agent names, each at most 100 characters.");
   }
 
-  return { controlPlaneUrl, machine: parsed.data.SWARMROOM_MACHINE, agents };
+  return { controlPlaneUrl, machine: parsed.data.SWARMROOM_MACHINE, agents, taskRuns: parsed.data.SWARMROOM_TASK_RUNS === "true" };
 }
 
 export function loadSandboxConfig(env: NodeJS.ProcessEnv, agents: string[]): SandboxConfig | undefined {

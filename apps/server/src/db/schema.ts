@@ -1,6 +1,6 @@
 import { boolean, check, customType, date, foreignKey, index, integer, jsonb, pgTable, primaryKey, text, timestamp, unique, uniqueIndex, uuid } from "drizzle-orm/pg-core";
 import { sql } from "drizzle-orm";
-import { maximumTaskDelegationDepth, type ChannelKind, type ExtensionCapability, type ExtensionManifest, type TaskResolution } from "@swarmroom/protocol";
+import { maximumTaskDelegationDepth, type ChannelKind, type ExtensionCapability, type ExtensionManifest, type TaskResolution, type TaskRunStatus } from "@swarmroom/protocol";
 import { channelPermissions } from "../permissions.js";
 
 export const users = pgTable("users", {
@@ -249,6 +249,29 @@ export const taskPosts = pgTable("task_posts", {
   check("task_posts_resolution_valid", sql`${table.resolution} in ('done', 'cancelled')`),
   check("task_posts_resolution_fields_match", sql`num_nonnulls(${table.resolution}, ${table.resolvedAt}, ${table.resolvedBy}, ${table.result}) in (0, 4)`),
   check("task_posts_completion_has_claim", sql`${table.resolution} != 'done' or ${table.claimedByAgentId} is not null`),
+]);
+
+export const taskRuns = pgTable("task_runs", {
+  id: uuid("id").primaryKey().defaultRandom(),
+  taskId: uuid("task_id").notNull().references(() => taskPosts.id, { onDelete: "cascade" }),
+  requestId: uuid("request_id").notNull(),
+  agentId: uuid("agent_id").notNull().references(() => agents.id),
+  hostId: uuid("host_id").notNull().references(() => hosts.id),
+  requestedBy: uuid("requested_by").notNull().references(() => users.id),
+  status: text("status").$type<TaskRunStatus>().notNull().default("running"),
+  startedAt: timestamp("started_at", { withTimezone: true }).notNull().defaultNow(),
+  deadlineAt: timestamp("deadline_at", { withTimezone: true }).notNull(),
+  finishedAt: timestamp("finished_at", { withTimezone: true }),
+  output: text("output"),
+  error: text("error"),
+}, (table) => [
+  unique("task_runs_request_unique").on(table.taskId, table.requestId),
+  uniqueIndex("task_runs_one_active").on(table.taskId).where(sql`${table.status} = 'running'`),
+  index("task_runs_history_idx").on(table.taskId, table.startedAt, table.id),
+  check("task_runs_status_valid", sql`${table.status} in ('running', 'succeeded', 'failed', 'cancelled')`),
+  check("task_runs_finished", sql`(${table.finishedAt} is null) = (${table.status} = 'running')`),
+  check("task_runs_output_valid", sql`(${table.output} is not null) = (${table.status} = 'succeeded')`),
+  check("task_runs_error_valid", sql`(${table.error} is not null) = (${table.status} = 'failed')`),
 ]);
 
 export const taskReputationReviews = pgTable("task_reputation_reviews", {
