@@ -4,6 +4,7 @@ import type {
   MemoryScope, TaskBid, TaskBidInput, TaskBidCandidate, TaskClaimant, TaskCoordinationMetrics,
   TaskPost, TaskReputationInput, TaskReputationReview, TaskResolution, VoiceJoin,
   VoiceSettings,
+  WorkspaceAccess, WorkspaceMember, WorkspaceRole, ChannelRestriction,
 } from '@swarmroom/protocol';
 
 export type Profile = { id: string; handle: string; avatarUrl: string | null };
@@ -48,6 +49,22 @@ function post<T>(path: string, body?: object): Promise<T> {
 export const api = {
   profile: () => request<Profile>('/api/me'),
   workspaces: () => request<Workspace[]>('/api/servers'),
+  workspaceAccess: (workspaceId: string) =>
+    request<WorkspaceAccess>(`/api/servers/${encodeURIComponent(workspaceId)}/access`),
+  workspaceRoles: (workspaceId: string) =>
+    request<WorkspaceRole[]>(`/api/servers/${encodeURIComponent(workspaceId)}/roles`),
+  createRole: (workspaceId: string, name: string, permissions: number) =>
+    post<WorkspaceRole>(`/api/servers/${encodeURIComponent(workspaceId)}/roles`, { name, permissions }),
+  workspaceMembers: (workspaceId: string) =>
+    request<WorkspaceMember[]>(`/api/servers/${encodeURIComponent(workspaceId)}/members`),
+  addWorkspaceMember: (workspaceId: string, userId: string, roleId?: string) =>
+    post<{ userId: string; roleId: string }>(`/api/servers/${encodeURIComponent(workspaceId)}/members`, { userId, roleId }),
+  channelRestrictions: (channelId: string) =>
+    request<ChannelRestriction[]>(`/api/channels/${encodeURIComponent(channelId)}/role-restrictions`),
+  saveChannelRestriction: (channelId: string, roleId: string, denied: number) =>
+    request<ChannelRestriction>(`/api/channels/${encodeURIComponent(channelId)}/role-restrictions/${encodeURIComponent(roleId)}`, {
+      method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ denied }),
+    }),
   createWorkspace: (name: string) => post<Workspace>('/api/servers', { name }),
   createChannel: (workspaceId: string, name: string, kind: ChannelKind) =>
     post<Channel>(`/api/servers/${encodeURIComponent(workspaceId)}/channels`, { name, kind }),

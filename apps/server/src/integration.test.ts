@@ -308,6 +308,21 @@ integration("Postgres-backed server routes", () => {
     });
     expect(addReader.statusCode).toBe(201);
     const outsiderHeaders = { cookie: `session=${outsiderSecret}` };
+    const adminContext = await inject({ url: `/api/servers/${server.id}/access`, headers: { cookie } });
+    expect(adminContext.statusCode).toBe(200);
+    expect(adminContext.json()).toMatchObject({
+      channels: expect.arrayContaining([expect.objectContaining({ id: channel.id })]),
+    });
+    const readerContext = await inject({ url: `/api/servers/${server.id}/access`, headers: outsiderHeaders });
+    expect(readerContext.json()).toEqual({ permissions: permissions.readMessages, channels: [] });
+    const memberDirectory = `/api/servers/${server.id}/members`;
+    expect((await inject({ url: memberDirectory, headers: outsiderHeaders })).statusCode).toBe(403);
+    const memberList = await inject({ url: memberDirectory, headers: { cookie } });
+    expect(memberList.statusCode).toBe(200);
+    expect(memberList.json()).toEqual(expect.arrayContaining([expect.objectContaining({
+      id: outsider.id, roleIds: expect.arrayContaining([readerRole.id]),
+    })]));
+
     const historyUrl = `/api/channels/${channel.id}/messages`;
     const restrictionsUrl = `/api/channels/${channel.id}/role-restrictions`;
     const restrictionUrl = `${restrictionsUrl}/${role.id}`;

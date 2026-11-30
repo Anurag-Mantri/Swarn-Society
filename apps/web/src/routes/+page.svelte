@@ -1,6 +1,8 @@
 <script lang="ts">
   import { onMount } from 'svelte';
-  import { errorSchema, initSchema, messageSchema, workspaceSsoIdSchema } from '@swarmroom/protocol';
+  import { errorSchema, initSchema, messageSchema, workspacePermissions, workspaceSsoIdSchema } from '@swarmroom/protocol';
+  import type { WorkspaceAccess } from '@swarmroom/protocol';
+  import WorkspaceAccessSettings from '$lib/WorkspaceAccessSettings.svelte';
   import VoiceRoom from '$lib/VoiceRoom.svelte';
   import WorkspaceMemory from '$lib/WorkspaceMemory.svelte';
   import KnowledgeOverview from '$lib/KnowledgeOverview.svelte';
@@ -17,7 +19,8 @@
   let workspaces = $state<Workspace[]>([]);
   let channels = $state<Channel[]>([]);
   let workspaceId = $state('');
-  let view = $state<'chat' | 'files' | 'tasks' | 'knowledge' | 'memory'>('chat');
+  let workspaceAccess = $state<WorkspaceAccess | null>(null);
+  let view = $state<'chat' | 'files' | 'tasks' | 'knowledge' | 'memory' | 'access'>('chat');
   let channelId = $state('');
   let messages = $state<Message[]>([]);
   let unread = $state<Record<string, number>>({});
@@ -34,6 +37,7 @@
   let socket: WebSocket | undefined;
   let reconnect: ReturnType<typeof setTimeout> | undefined;
   let disposed = false;
+  let accessRevision = 0;
   let channelRevision = 0;
   let threadRevision = 0;
   let unreadRevision = 0;
@@ -46,6 +50,24 @@
   const workspace = $derived(workspaces.find((item) => item.id === workspaceId));
   const availableChannels = $derived(channels.filter((item) => item.serverId === workspaceId));
   const channel = $derived(availableChannels.find((item) => item.id === channelId));
+  const canManageAccess = $derived(Boolean(workspaceAccess &&
+    (workspaceAccess.permissions & (workspacePermissions.manageRoles | workspacePermissions.manageMembers))));
+
+  async function loadWorkspaceAccess(id: string) {
+    const revision = ++accessRevision;
+    try {
+      const result = await api.workspaceAccess(id);
+      if (!disposed && workspaceId === id && accessRevision === revision) workspaceAccess = result;
+    } catch {
+      if (!disposed && workspaceId === id && accessRevision === revision) workspaceAccess = null;
+    }
+  }
+
+  $effect(() => {
+    const id = workspaceId;
+    workspaceAccess = null;
+    if (id) void loadWorkspaceAccess(id);
+  });
 
   function showError(problem: unknown) {
     error = problem instanceof Error ? problem.message : 'Something went wrong. Try again.';
@@ -239,7 +261,10 @@
     try {
       const created = await api.createChannel(target, channelName.trim(), channelKind);
       channels = [...channels.filter((item) => item.id !== created.id), { ...created, serverId: target }];
-      if (workspaceId === target) chooseChannel(created.id);
+      if (workspaceId === target) {
+        chooseChannel(created.id);
+        void loadWorkspaceAccess(target);
+      }
       channelName = '';
       if (channelForm) channelForm.open = false;
     } catch (problem) { showError(problem); }
@@ -331,6 +356,7 @@
           {/if}
           <button type="button" aria-pressed={view === 'files'} onclick={() => { view = 'files'; }}>Files</button>
           <button type="button" aria-pressed={view === 'memory'} onclick={() => { view = 'memory'; }}>Memory</button>
+          {#if canManageAccess}<button type="button" aria-pressed={view === 'access'} onclick={() => { view = 'access'; }}>Access</button>{/if}
           <button type="button" aria-pressed={view === 'knowledge'} onclick={() => { view = 'knowledge'; }}>Knowledge</button>
         </div>
         <nav aria-label="Channels">
@@ -366,7 +392,10 @@
           </details>
         {/if}
       {/if}
-      <div class="account"><strong>{profile.handle}</strong><button type="button" onclick={signOut}>Sign out</button></div>
+      <div class="account">
+        <strong>{profile.handle}</strong><button type="button" onclick={signOut}>Sign out</button>
+        <details><summary>Account ID</summary><code>{profile.id}</code></details>
+      </div>
     </aside>
 
     <main class="main">
@@ -376,7 +405,11 @@
         {#if status === 'disconnected'}<button type="button" onclick={connect}>Reconnect</button>{/if}
       </div>
       {#if error}<div class="alert" role="alert">{error}</div>{/if}
-      {#if workspace && view === 'memory'}
+      {#if workspace && view === 'access' && workspaceAccess && canManageAccess}
+        {#key workspaceId}
+          <WorkspaceAccessSettings {workspaceId} access={workspaceAccess} onAccessChange={() => { socket?.close(); connect(); }} />
+        {/key}
+      {:else if workspace && view === 'memory'}
         {#key workspaceId}<WorkspaceMemory {workspaceId} channels={availableChannels} />{/key}
       {:else if workspace && view === 'knowledge'}
         {#key workspaceId}<KnowledgeOverview {workspace} channels={availableChannels} {profile} />{/key}

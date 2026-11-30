@@ -5,6 +5,12 @@ JSON over WebSocket at `/ws`. Every message has a `t` field naming its type. All
 Connection roles are decided by the first message: `hello` makes a **user** connection, `host` makes a **host** connection.
 
 
+## Workspace access settings
+
+`GET /api/servers/:serverId/access` returns the signed-in user's effective workspace permission mask. With both role and channel management privileges, it also returns workspace channel metadata for the restriction editor.
+
+`GET /api/servers/:serverId/members` returns each member's ID, handle, and assigned role IDs. It requires member management permission. The client uses the existing role, member grant, and channel restriction endpoints for edits.
+
 ## Workspace SSO
 
 `GET /auth/sso/:serverId` starts an authorization-code exchange for a configured workspace. `GET /auth/sso/:serverId/callback` consumes the provider response and starts an eight-hour session. Clients can link to `/?sso=<workspace-uuid>` to show the workspace sign-in button. A successful callback redirects to `/?workspace=<workspace-uuid>`.

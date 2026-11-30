@@ -170,3 +170,5 @@ export { markChannelReadSchema } from "./notifications.js";
 export type { ChannelUnread } from "./notifications.js";
 export type { TaskBidCandidate, TaskBidRequest, TaskBidResponse } from "./agent-bids.js";
 export { containsKnownSecret } from "./secret-patterns.js";
+export { workspaceAccountIdSchema, workspacePermissions } from "./workspace-access.js";
+export type { WorkspaceAccess, WorkspaceMember, WorkspaceRole, ChannelRestriction } from "./workspace-access.js";
