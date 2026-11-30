@@ -1,3 +1,4 @@
+import { auditPageSchema } from '@swarmroom/protocol';
 import type {
   AgentReputation, ChannelKind, ChannelUnread, GitHubCommitReceipt, KnowledgeExtractionInput,
   KnowledgeOverview, KnowledgeProposalFile, KnowledgeReview, KnowledgeReviewCandidate, MemoryNote,
@@ -51,6 +52,14 @@ export const api = {
   workspaces: () => request<Workspace[]>('/api/servers'),
   workspaceAccess: (workspaceId: string) =>
     request<WorkspaceAccess>(`/api/servers/${encodeURIComponent(workspaceId)}/access`),
+  auditPage: async (workspaceId: string, after: string | null, signal: AbortSignal) => {
+    const query = new URLSearchParams({ limit: '500' });
+    if (after) query.set('after', after);
+    const data = await request<unknown>(`/api/servers/${encodeURIComponent(workspaceId)}/audit/export?${query}`, { signal });
+    const page = auditPageSchema.safeParse(data);
+    if (!page.success || page.data.serverId !== workspaceId) throw new Error('The server returned an invalid audit page.');
+    return page.data;
+  },
   workspaceRoles: (workspaceId: string) =>
     request<WorkspaceRole[]>(`/api/servers/${encodeURIComponent(workspaceId)}/roles`),
   createRole: (workspaceId: string, name: string, permissions: number) =>

@@ -182,3 +182,6 @@ export { createAgentSchema, createHostSchema } from "./agent-directory.js";
 export type { AgentHost, PersonalHost, WorkspaceAgent } from "./agent-directory.js";
 export { startTaskRunSchema } from "./task-runs.js";
 export type { TaskRun, TaskRunCancel, TaskRunRequest, TaskRunResponse, TaskRunStatus } from "./task-runs.js";
+
+export { auditEventSchema, auditPageSchema } from "./audit.js";
+export type { AuditEvent, AuditPage } from "./audit.js";

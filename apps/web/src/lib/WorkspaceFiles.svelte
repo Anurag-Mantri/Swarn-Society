@@ -2,6 +2,7 @@
   import { workspaceSnapshotBranch } from '@swarmroom/protocol';
   import { onMount } from 'svelte';
   import { api, type WorkspaceFile } from './api';
+  import { downloadJson } from './download';
   import WorkspaceEditor from './WorkspaceEditor.svelte';
 
   let { workspaceId, handle, canExport }: { workspaceId: string; handle: string; canExport: boolean } = $props();
@@ -30,13 +31,7 @@
     error = '';
     try {
       const snapshot = await api.snapshot(workspaceId);
-      const blob = new Blob([JSON.stringify(snapshot)], { type: 'application/json' });
-      const downloadUrl = URL.createObjectURL(blob);
-      const link = document.createElement('a');
-      link.href = downloadUrl;
-      link.download = `swarmroom-${workspaceId}.json`;
-      link.click();
-      setTimeout(() => URL.revokeObjectURL(downloadUrl), 1000);
+      downloadJson(`swarmroom-${workspaceId}.json`, [JSON.stringify(snapshot)]);
     } catch (problem) {
       error = problem instanceof Error ? problem.message : 'Could not download the snapshot.';
     } finally { exporting = false; }

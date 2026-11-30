@@ -1,3 +1,4 @@
+import type { AuditEvent, AuditPage } from "@swarmroom/protocol";
 import { and, eq, sql } from "drizzle-orm";
 import type { FastifyPluginAsync } from "fastify";
 import { z } from "zod";
@@ -16,15 +17,6 @@ const querySchema = z.object({
   after: z.string().max(256).regex(/^[A-Za-z0-9_-]+$/).optional(),
   limit: z.coerce.number().int().min(1).max(1000).default(100),
 }).strict();
-type AuditRow = {
-  id: string;
-  at: string;
-  action: string;
-  subjectId: string;
-  actorId: string | null;
-  channelId: string | null;
-};
-
 function decodeCursor(value: string) {
   try { return cursorSchema.parse(JSON.parse(Buffer.from(value, "base64url").toString("utf8"))); }
   catch { return null; }
@@ -49,7 +41,7 @@ export const auditExportRoutes: FastifyPluginAsync = async (app) => {
       : sql`false`;
     const tasks = and(eq(channels.serverId, serverId), channelScope);
     const before = cursor ? sql`where (at, id) < (${cursor.at}::timestamptz, ${cursor.id})` : sql``;
-    const result = await db.execute<AuditRow>(sql`
+    const result = await db.execute<AuditEvent>(sql`
       with events as (
         select 'task.posted:' || ${taskPosts.id} as id, ${taskPosts.createdAt} as at,
           'task.posted' as action, ${taskPosts.id} as "subjectId",
@@ -83,8 +75,9 @@ export const auditExportRoutes: FastifyPluginAsync = async (app) => {
     const last = events.at(-1);
     const nextCursor = result.rows.length > events.length && last
       ? Buffer.from(JSON.stringify({ at: last.at, id: last.id })).toString("base64url") : null;
+    const page: AuditPage = { serverId, events, nextCursor };
     return reply.header("Cache-Control", "no-store")
       .header("Content-Disposition", 'attachment; filename="swarmroom-audit.json"')
-      .send({ serverId, events, nextCursor });
+      .send(page);
   });
 };

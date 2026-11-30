@@ -3,6 +3,7 @@
   import { workspacePermissions, workspaceAccountIdSchema } from '@swarmroom/protocol';
   import type { ChannelRestriction, WorkspaceAccess, WorkspaceMember, WorkspaceRole } from '@swarmroom/protocol';
   import { api } from './api';
+  import WorkspaceAuditDownload from './WorkspaceAuditDownload.svelte';
   import PermissionOptions from './PermissionOptions.svelte';
 
   let { workspaceId, access, onAccessChange }: { workspaceId: string; access: WorkspaceAccess; onAccessChange: () => void } = $props();
@@ -163,6 +164,12 @@
         <PermissionOptions bind:mask={restrictionMask} label="Denied in this channel" disabled={busy || loadedChannel !== channelId} channelOnly />
         <button type="submit" disabled={busy || loadedChannel !== channelId}>Save channel restrictions</button>
       </form>
+    </section>
+  {/if}
+  {#if manageRoles && manageMembers}
+    <section aria-label="Audit export">
+      <h2>Audit export</h2>
+      <WorkspaceAuditDownload {workspaceId} />
     </section>
   {/if}
 </section>
