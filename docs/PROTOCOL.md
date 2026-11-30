@@ -155,6 +155,11 @@ A daemon advertises opted-in names in the optional `bidAgents` registration fiel
 An issuer-enabled host sets `voice: true` in its registration frame. The server sends `voice.token.request` with `requestId, serverId, channelId, userId, displayName, canPublish`. The same connection returns `voice.token.response` with `requestId` and a `grant` containing `{url, token}`, or `null` when it declines. Only a configured LiveKit URL and a short-lived participant token leave the host.
 
 
+## Host consent and failover
+
+Task routing requires an authorized agent-host assignment, a live token-bound connection whose current registration lists that agent, and channel access for the host owner. The control plane sends each distinct agent mention to one eligible host, in configured priority order. Subsequent requests can go to a fallback host after disconnect or heartbeat expiry. Reports and replies use the same registration consent. Heartbeats and disconnect updates apply to the current authenticated connection ID.
+
+
 ## Host-owned adapter sessions
 
 | Frame | Fields |

@@ -1,5 +1,5 @@
 import { claimTaskPostSchema, containsKnownSecret, type TaskBidRequest, type TaskBidResponse } from "@swarmroom/protocol";
-import { and, eq, isNotNull, isNull, ne, notExists } from "drizzle-orm";
+import { and, eq, isNotNull, isNull, notExists } from "drizzle-orm";
 import type { FastifyPluginAsync, FastifyReply, FastifyRequest } from "fastify";
 import { hasChannelPermission } from "../channel-access.js";
 import { db } from "../db/index.js";
@@ -11,7 +11,7 @@ import { saveTaskBid } from "../tasks/bids.js";
 
 type Options = {
   broker: HostRequestBroker<TaskBidRequest, TaskBidResponse["result"]>;
-  findConnection: (hostId: string, tokenHash: string, agentName: string) => HostRequestConnection<TaskBidRequest> | undefined;
+  findConnection: (hostId: string, tokenHash: string, connectionId: string | null, agentName: string) => HostRequestConnection<TaskBidRequest> | undefined;
 };
 
 const endpoint = "/api/channels/:channelId/tasks/:taskId/bids/suggest";
@@ -50,9 +50,9 @@ export const taskBidSuggestionRoutes: FastifyPluginAsync<Options> = async (app, 
     ));
     const candidates = await db.select({
       id: agents.id, name: agents.name, role: agents.role, ownerId: agents.ownerId,
-      hostId: hosts.id, tokenHash: hosts.tokenHash,
+      hostId: hosts.id, tokenHash: hosts.tokenHash, connectionId: hosts.connectionId,
     }).from(agents).innerJoin(agentHosts, and(eq(agentHosts.agentId, agents.id), eq(agentHosts.enabled, true)))
-      .innerJoin(hosts, and(eq(hosts.id, agentHosts.hostId), eq(hosts.ownerId, agents.ownerId), ne(hosts.status, "revoked")))
+      .innerJoin(hosts, and(eq(hosts.id, agentHosts.hostId), eq(hosts.ownerId, agents.ownerId), eq(hosts.status, "online")))
       .where(and(eq(agents.serverId, channel.serverId), onlyAgentId ? eq(agents.id, onlyAgentId) : undefined,
         notExists(bids), notExists(assignments),
       )).orderBy(agents.name, agents.id, agentHosts.priority, hosts.id).limit(300);
@@ -61,7 +61,7 @@ export const taskBidSuggestionRoutes: FastifyPluginAsync<Options> = async (app, 
     const access = new Map<string, boolean>();
     for (const agent of candidates) {
       if (available.has(agent.id)) continue;
-      const connection = findConnection(agent.hostId, agent.tokenHash, agent.name);
+      const connection = findConnection(agent.hostId, agent.tokenHash, agent.connectionId, agent.name);
       if (!connection) continue;
       if (!access.has(agent.ownerId)) {
         access.set(agent.ownerId, await hasChannelPermission(channel, agent.ownerId, permissions.invokeAgents));

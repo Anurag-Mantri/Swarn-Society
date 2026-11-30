@@ -129,6 +129,7 @@ export const hosts = pgTable("hosts", {
   machineLabel: text("machine_label").notNull(),
   tokenHash: text("token_hash").notNull().unique(),
   status: text("status").notNull().default("offline"),
+  connectionId: uuid("connection_id"),
   lastSeenAt: timestamp("last_seen_at", { withTimezone: true }),
   createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
 });

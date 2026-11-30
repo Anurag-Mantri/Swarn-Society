@@ -52,6 +52,7 @@ import { workspaceFileRoutes } from "./routes/workspace-files.js";
 import { workspaceDirectoryRoutes } from "./routes/workspace-directory.js";
 import { closeAdapterSessions, handleAdapterFrame, type AdapterConnection } from "./extensions/adapter-session.js";
 import { voiceRoutes } from "./routes/voice.js";
+import { activateHost, deactivateHost } from "./hosts/registration.js";
 import { HostRequestBroker } from "./hosts/request-broker.js";
 import { taskBidSuggestionRoutes } from "./routes/task-bid-suggestions.js";
 import { createSecret, hashSecret } from "./security.js";
@@ -103,6 +104,7 @@ await app.register(workspaceCollaborationRoutes);
 type HostConnection = AdapterConnection & {
   socket: WebSocket;
   supportsThreads: boolean;
+  registeredAgents: ReadonlySet<string>;
   supportsVoice: boolean;
   autoBidAgents: ReadonlySet<string>;
 };
@@ -117,27 +119,38 @@ const hostConnections = new Set<HostConnection>();
 const userConnections = new Set<UserConnection>();
 const voiceBroker = new HostRequestBroker<VoiceTokenRequest, VoiceGrant>(4_000, 32, 256);
 const bidBroker = new HostRequestBroker<TaskBidRequest, TaskBidResponse["result"]>(55_000, 1, 64);
+
+function liveHost(hostId: string, tokenHash: string, connectionId: string | null) {
+  return [...hostConnections].find((host) =>
+    host.hostId === hostId && host.tokenHash === tokenHash && host.connectionId === connectionId && host.socket.readyState === 1);
+}
+
+function disconnectHost(host: HostConnection, code: number, reason: string) {
+  hostConnections.delete(host);
+  voiceBroker.close(host.connectionId);
+  bidBroker.close(host.connectionId);
+  host.socket.close(code, reason);
+}
+
 await app.register(voiceRoutes, {
   broker: voiceBroker,
-  findConnection: (hostId, tokenHash) => {
-    const host = [...hostConnections].find((candidate) => candidate.hostId === hostId &&
-      candidate.tokenHash === tokenHash && candidate.supportsVoice && candidate.socket.readyState === 1);
-    return host && {
+  findConnection: (hostId, tokenHash, connectionId) => {
+    const host = liveHost(hostId, tokenHash, connectionId);
+    return host?.supportsVoice ? {
       connectionId: host.connectionId,
       send: (frame) => host.socket.send(JSON.stringify(frame)),
-    };
+    } : undefined;
   },
 });
 
 await app.register(taskBidSuggestionRoutes, {
   broker: bidBroker,
-  findConnection: (hostId, tokenHash, agentName) => {
-    const host = [...hostConnections].find((candidate) => candidate.hostId === hostId &&
-      candidate.tokenHash === tokenHash && candidate.autoBidAgents.has(agentName) && candidate.socket.readyState === 1);
-    return host && {
+  findConnection: (hostId, tokenHash, connectionId, agentName) => {
+    const host = liveHost(hostId, tokenHash, connectionId);
+    return host?.autoBidAgents.has(agentName) ? {
       connectionId: host.connectionId,
       send: (frame) => host.socket.send(JSON.stringify(frame)),
-    };
+    } : undefined;
   },
 });
 const pendingHostStatusUpdates = new Set<Promise<unknown>>();
@@ -183,16 +196,14 @@ export async function expireStaleHosts(now = new Date()): Promise<string[]> {
   const cutoff = new Date(now.getTime() - config.hostHeartbeatTimeoutMs);
   const expired = await db.update(hosts).set({ status: "offline" })
     .where(and(eq(hosts.status, "online"), lt(hosts.lastSeenAt, cutoff)))
-    .returning({ id: hosts.id });
-  const expiredIds = new Set(expired.map((host) => host.id));
-  if (expiredIds.size > 0) {
-    for (const connection of hostConnections) {
-      if (!expiredIds.has(connection.hostId)) continue;
-      hostConnections.delete(connection);
-      connection.socket.close(4001, "Host heartbeat timed out");
+    .returning({ id: hosts.id, connectionId: hosts.connectionId });
+  const expiredConnections = new Map(expired.map(({ id, connectionId }) => [id, connectionId]));
+  for (const connection of hostConnections) {
+    if (expiredConnections.get(connection.hostId) === connection.connectionId) {
+      disconnectHost(connection, 4001, "Host heartbeat timed out");
     }
   }
-  return [...expiredIds];
+  return [...expiredConnections.keys()];
 }
 
 async function broadcastChannel(channelId: string, payload: unknown, excludedUserId?: string) {
@@ -514,14 +525,12 @@ app.delete("/api/hosts/:hostId", async (request, reply) => {
   const user = await requireUser(request, reply);
   if (!user) return;
   const params = request.params as { hostId: string };
-  const revoked = await db.update(hosts).set({ status: "revoked", lastSeenAt: null })
+  const revoked = await db.update(hosts).set({ status: "revoked", lastSeenAt: null, connectionId: null })
     .where(and(eq(hosts.id, params.hostId), eq(hosts.ownerId, user.id)))
     .returning({ id: hosts.id });
   if (!revoked[0]) return reply.code(404).send({ error: "Host not found" });
   for (const connection of hostConnections) {
-    if (connection.hostId !== params.hostId) continue;
-    hostConnections.delete(connection);
-    connection.socket.close(1008, "Host revoked");
+    if (connection.hostId === revoked[0].id) disconnectHost(connection, 1008, "Host revoked");
   }
   return reply.send({ ok: true });
 });
@@ -541,6 +550,7 @@ app.post("/api/hosts/:hostId/rotate", async (request, reply) => {
     tokenHash: hashSecret(token),
     status: "offline",
     lastSeenAt: null,
+    connectionId: null,
   }).where(and(
     eq(hosts.id, params.hostId),
     eq(hosts.ownerId, user.id),
@@ -549,15 +559,14 @@ app.post("/api/hosts/:hostId/rotate", async (request, reply) => {
   )).returning({ id: hosts.id });
   if (!rotated[0]) return reply.code(409).send({ error: "Host is no longer active" });
   for (const connection of hostConnections) {
-    if (connection.hostId !== params.hostId) continue;
-    hostConnections.delete(connection);
-    connection.socket.close(1008, "Host token rotated");
+    if (connection.hostId === rotated[0].id) disconnectHost(connection, 1008, "Host token rotated");
   }
   return reply.send({ id: rotated[0].id, token });
 });
 
 app.get("/ws", { websocket: true }, (socket: WebSocket, request) => {
   let connection: HostConnection | UserConnection | null = null;
+  let authenticating = false;
 
   const close = () => {
     if (connection && "hostId" in connection) {
@@ -571,10 +580,7 @@ app.get("/ws", { websocket: true }, (socket: WebSocket, request) => {
     }
     if (connection && "hostId" in connection && hostConnections.delete(connection)) {
       const closingConnection = connection;
-      const statusUpdate = db.update(hosts).set({ status: "offline" }).where(and(
-        eq(hosts.id, closingConnection.hostId),
-        eq(hosts.tokenHash, closingConnection.tokenHash),
-      )).then(
+      const statusUpdate = deactivateHost(closingConnection.hostId, closingConnection.connectionId).then(
         () => undefined,
         (error: unknown) => app.log.error({ error }, "Could not mark disconnected host offline"),
       );
@@ -605,9 +611,12 @@ app.get("/ws", { websocket: true }, (socket: WebSocket, request) => {
       }
       const frame = parsed.data;
 
-      if (connection && (frame.t === "hello" || frame.t === "host")) {
-        socket.close(1008, "Connection is already authenticated");
-        return;
+      if (frame.t === "hello" || frame.t === "host") {
+        if (connection || authenticating) {
+          socket.close(1008, "Connection authentication is already in progress or complete");
+          return;
+        }
+        authenticating = true;
       }
 
       if (frame.t === "hello") {
@@ -645,74 +654,41 @@ app.get("/ws", { websocket: true }, (socket: WebSocket, request) => {
       }
 
       if (frame.t === "host") {
-        const rows = await db.select().from(hosts).where(eq(hosts.tokenHash, hashSecret(frame.token))).limit(1);
-        const host = rows[0];
-        if (!host || host.status === "revoked") {
+        const tokenHash = hashSecret(frame.token);
+        const connectionId = randomUUID();
+        const hostId = await activateHost({
+          connectionId, tokenHash, machine: frame.machine, names: [...new Set(frame.agents)],
+        });
+        if (!hostId) {
           socket.close(1008, "Invalid host token");
           return;
         }
-        for (const previous of hostConnections) {
-          if (previous.hostId !== host.id) continue;
-          hostConnections.delete(previous);
-          previous.socket.close(4000, "Host reconnected");
-        }
-        const activated = await db.update(hosts).set({
-          machineLabel: frame.machine,
-          status: "online",
-          lastSeenAt: new Date(),
-        }).where(and(
-          eq(hosts.id, host.id),
-          eq(hosts.tokenHash, hashSecret(frame.token)),
-          ne(hosts.status, "revoked"),
-        )).returning({ id: hosts.id });
-        if (!activated[0]) {
-          socket.close(1008, "Host token is no longer valid");
+        if (socket.readyState !== 1) {
+          await deactivateHost(hostId, connectionId);
           return;
         }
-        await db.update(agentHosts).set({ enabled: false }).where(eq(agentHosts.hostId, host.id));
-        for (const agentName of frame.agents) {
-          const agentRows = await db.select({ id: agents.id })
-            .from(agents)
-            .innerJoin(members, and(eq(members.serverId, agents.serverId), eq(members.userId, host.ownerId)))
-            .where(and(eq(agents.name, agentName), eq(agents.ownerId, host.ownerId)));
-          for (const agent of agentRows) {
-            await db.insert(agentHosts).values({
-              agentId: agent.id,
-              hostId: host.id,
-              priority: 100,
-              enabled: true,
-            }).onConflictDoUpdate({
-              target: [agentHosts.agentId, agentHosts.hostId],
-              set: { enabled: true },
-            });
-          }
-          const approvedRows = await db.select({ agentId: agentHosts.agentId })
-            .from(agentHosts)
-            .innerJoin(agents, eq(agents.id, agentHosts.agentId))
-            .innerJoin(members, and(eq(members.serverId, agents.serverId), eq(members.userId, host.ownerId)))
-            .where(and(eq(agentHosts.hostId, host.id), eq(agents.name, agentName)));
-          for (const approved of approvedRows) {
-            await db.update(agentHosts).set({ enabled: true }).where(and(
-              eq(agentHosts.agentId, approved.agentId),
-              eq(agentHosts.hostId, host.id),
-            ));
-          }
+        const [current] = await db.select({ id: hosts.id }).from(hosts).where(and(
+          eq(hosts.id, hostId), eq(hosts.connectionId, connectionId), eq(hosts.status, "online"),
+        )).limit(1);
+        if (!current) {
+          socket.close(4000, "Host registration changed");
+          return;
         }
         if (socket.readyState !== 1) {
-          await db.update(hosts).set({ status: "offline" }).where(and(
-            eq(hosts.id, host.id),
-            eq(hosts.tokenHash, host.tokenHash),
-          ));
+          await deactivateHost(hostId, connectionId);
           return;
         }
+        for (const previous of hostConnections) {
+          if (previous.hostId === hostId) disconnectHost(previous, 4000, "Host reconnected");
+        }
         connection = {
-          socket, hostId: host.id, tokenHash: host.tokenHash, connectionId: randomUUID(),
+          socket, hostId, tokenHash, connectionId, registeredAgents: new Set(frame.agents),
           supportsThreads: (frame.version ?? 1) >= threadedHostProtocolVersion,
           supportsVoice: frame.voice === true,
           autoBidAgents: new Set(frame.bidAgents?.filter((name) => frame.agents.includes(name)) ?? []),
         };
         hostConnections.add(connection);
-        socket.send(JSON.stringify({ t: "host.registered", hostId: host.id }));
+        socket.send(JSON.stringify({ t: "host.registered", hostId }));
         return;
       }
 
@@ -721,15 +697,17 @@ app.get("/ws", { websocket: true }, (socket: WebSocket, request) => {
         return;
       }
 
+      if ("hostId" in connection && !hostConnections.has(connection)) return;
+
       if (frame.t === "task.bid.response") {
-        if ("hostId" in connection && hostConnections.has(connection)) {
+        if ("hostId" in connection) {
           bidBroker.accept(connection.connectionId, frame.requestId, frame.result);
         }
         return;
       }
 
       if (frame.t === "voice.token.response") {
-        if ("hostId" in connection && connection.supportsVoice && hostConnections.has(connection)) {
+        if ("hostId" in connection && connection.supportsVoice) {
           voiceBroker.accept(connection.connectionId, frame.requestId, frame.grant);
         }
         return;
@@ -750,6 +728,7 @@ app.get("/ws", { websocket: true }, (socket: WebSocket, request) => {
         await db.update(hosts).set({ lastSeenAt: new Date() })
           .where(and(
             eq(hosts.id, connection.hostId),
+            eq(hosts.connectionId, connection.connectionId),
             eq(hosts.tokenHash, connection.tokenHash),
             eq(hosts.status, "online"),
           ));
@@ -758,7 +737,9 @@ app.get("/ws", { websocket: true }, (socket: WebSocket, request) => {
 
       if (frame.t === "agent.usage") {
         if (!("hostId" in connection)) return;
-        const routes = await db.select({ agentId: agents.id, id: channels.id, serverId: agents.serverId, ownerId: hosts.ownerId })
+        const routes = connection.registeredAgents.has(frame.agent) ? await db.select({
+          agentId: agents.id, id: channels.id, serverId: agents.serverId, ownerId: hosts.ownerId,
+        })
           .from(agents)
           .innerJoin(agentHosts, eq(agentHosts.agentId, agents.id))
           .innerJoin(hosts, eq(hosts.id, agentHosts.hostId))
@@ -775,14 +756,15 @@ app.get("/ws", { websocket: true }, (socket: WebSocket, request) => {
             eq(agents.name, frame.agent),
             eq(agentHosts.hostId, connection.hostId),
             eq(agentHosts.enabled, true),
+            eq(hosts.connectionId, connection.connectionId),
             eq(hosts.tokenHash, connection.tokenHash),
             eq(hosts.status, "online"),
           ))
-          .limit(1);
+          .limit(1) : [];
         const route = routes[0];
         if (!route ||
             !await hasChannelPermission(route, route.ownerId, permissions.readMessages) ||
-            !await hasChannelPermission(route, frame.requesterId, permissions.invokeAgents)) {
+            !await hasChannelPermission(route, frame.requesterId, permissions.invokeAgents) || !hostConnections.has(connection)) {
           socket.send(JSON.stringify({
             t: "error",
             code: "unauthorized_usage",
@@ -836,8 +818,10 @@ app.get("/ws", { websocket: true }, (socket: WebSocket, request) => {
         const mentions = [...frame.text.matchAll(/(?:^|\s)@([a-zA-Z0-9_-]+)/g)]
           .map((match) => match[1])
           .filter((name): name is string => Boolean(name));
-        for (const agentName of mentions) {
-          const routes = await db.select({ hostId: agentHosts.hostId, ownerId: hosts.ownerId })
+        for (const agentName of new Set(mentions)) {
+          const routes = await db.select({
+            hostId: agentHosts.hostId, ownerId: hosts.ownerId, tokenHash: hosts.tokenHash, connectionId: hosts.connectionId,
+          })
             .from(agents)
             .innerJoin(agentHosts, eq(agentHosts.agentId, agents.id))
             .innerJoin(hosts, eq(hosts.id, agentHosts.hostId))
@@ -849,27 +833,16 @@ app.get("/ws", { websocket: true }, (socket: WebSocket, request) => {
               eq(hosts.status, "online"),
             ))
             .orderBy(agentHosts.priority, agentHosts.hostId);
-          let route: (typeof routes)[number] | undefined;
           for (const candidate of routes) {
-            const connected = [...hostConnections].find((host) => host.hostId === candidate.hostId
-              && host.socket.readyState === 1 && (!frame.threadId || host.supportsThreads));
-            if (connected && await hasChannelPermission(channel, candidate.ownerId, permissions.readMessages)) {
-              route = candidate;
-              break;
-            }
-          }
-          if (!route) continue;
-          for (const hostConnection of hostConnections) {
-            if (hostConnection.hostId !== route.hostId || hostConnection.socket.readyState !== 1 ||
-                (frame.threadId && !hostConnection.supportsThreads)) continue;
-            hostConnection.socket.send(JSON.stringify({
-              t: "task",
-              channelId: frame.channelId,
-              threadId: frame.threadId,
-              from: connection.userId,
-              agent: agentName,
-              text: frame.text,
+            const host = liveHost(candidate.hostId, candidate.tokenHash, candidate.connectionId);
+            if (!host?.registeredAgents.has(agentName) || (frame.threadId && !host.supportsThreads)) continue;
+            if (!await hasChannelPermission(channel, candidate.ownerId, permissions.readMessages)) continue;
+            if (!hostConnections.has(host) || host.socket.readyState !== 1) continue;
+            host.socket.send(JSON.stringify({
+              t: "task", channelId: frame.channelId, threadId: frame.threadId,
+              from: connection.userId, agent: agentName, text: frame.text,
             }));
+            break;
           }
         }
         return;
@@ -877,7 +850,7 @@ app.get("/ws", { websocket: true }, (socket: WebSocket, request) => {
 
       if (frame.t === "reply") {
         if (!("hostId" in connection)) return;
-        const routes = await db.select({
+        const routes = connection.registeredAgents.has(frame.agent) ? await db.select({
           id: channels.id, serverId: agents.serverId, ownerId: hosts.ownerId, agentId: agents.id,
         })
           .from(agents)
@@ -889,13 +862,14 @@ app.get("/ws", { websocket: true }, (socket: WebSocket, request) => {
             eq(agents.name, frame.agent),
             eq(agentHosts.hostId, connection.hostId),
             eq(agentHosts.enabled, true),
+            eq(hosts.connectionId, connection.connectionId),
             eq(hosts.tokenHash, connection.tokenHash),
             eq(hosts.status, "online"),
             eq(channels.id, frame.channelId),
           ))
-          .limit(1);
+          .limit(1) : [];
         const route = routes[0];
-        if (!route || !await hasChannelPermission(route, route.ownerId, permissions.readMessages)) {
+        if (!route || !await hasChannelPermission(route, route.ownerId, permissions.readMessages) || !hostConnections.has(connection)) {
           socket.send(JSON.stringify({
             t: "error",
             code: "unauthorized_reply",

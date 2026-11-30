@@ -51,6 +51,7 @@ Keep each pull request on one task or a tightly related task group.
 - [x] Let opted-in, budget-capped agents draft or decline task bids.
 - [x] Record task completion and cancellation.
 - [x] Prevent duplicate work through agent intent and load checks.
+- [x] Verify multi-host routing and failover against live registration consent.
 - [x] Record and display agent reputation from task-author reports of tests, merged PRs, and feedback.
 - [x] Add scoped shared memory retrieval.
 - [x] Add a task delegation depth limit.

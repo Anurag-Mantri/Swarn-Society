@@ -14,6 +14,7 @@ import { knowledgeEdges, knowledgeEdgeSources, knowledgeSources } from "./db/kno
 import { backfillKnowledgeGraph } from "./knowledge/backfill.js";
 import { rebuildKnowledgeGraph } from "./knowledge/rebuild.js";
 import { storeKnowledgeEvent } from "./knowledge/storage.js";
+import { deactivateHost } from "./hosts/registration.js";
 import { openOidcProvider } from "./auth/oidc-client.js";
 import { workspaceOidcRoutes } from "./routes/oidc.js";
 import { createMockOidcProvider } from "./test-support/oidc-provider.js";
@@ -1618,6 +1619,86 @@ integration("Postgres-backed server routes", () => {
       socket.terminate();
     }
   });
+
+  it("routes only to a consenting live host and fails over by priority after heartbeat expiry", async () => {
+    const headers = { cookie: `session=${sessionSecret}` };
+    const workspace = await inject({
+      method: "POST", url: "/api/servers", headers, payload: { name: "Failover workspace" },
+    });
+    const { id: serverId } = workspace.json<{ id: string }>();
+    const channel = await inject({
+      method: "POST", url: `/api/servers/${serverId}/channels`, headers, payload: { name: "failover" },
+    });
+    const { id: channelId } = channel.json<{ id: string }>();
+    const [peer] = await db.insert(users).values({ githubId: randomUUID(), handle: "failover-host-owner" }).returning();
+    await inject({
+      method: "POST", url: `/api/servers/${serverId}/members`, headers, payload: { userId: peer!.id },
+    });
+    const [agent] = await db.insert(agents).values({ serverId, ownerId: userId, name: "scout", role: "Review" }).returning();
+    const ownerToken = randomBytes(32).toString("base64url");
+    const peerToken = randomBytes(32).toString("base64url");
+    const [fallback, primary] = await db.insert(hosts).values([
+      { ownerId: userId, machineLabel: "Fallback", tokenHash: hashSecret(ownerToken) },
+      { ownerId: peer!.id, machineLabel: "Primary", tokenHash: hashSecret(peerToken) },
+    ]).returning();
+
+    const fallbackSocket = await app.injectWS("/ws");
+    const unconfirmed = await app.injectWS("/ws");
+    const requester = await app.injectWS("/ws");
+    let primarySocket: WebSocket | undefined;
+    const observed: string[] = [];
+    fallbackSocket.on("message", (raw) => {
+      const frame = JSON.parse(raw.toString()) as { t: string; text?: string };
+      if (frame.t === "task" && frame.text) observed.push(frame.text);
+    });
+    async function register(socket: WebSocket, token: string, agentName: string) {
+      const ready = nextWebSocketFrame(socket, "host consent registration", (frame) =>
+        typeof frame === "object" && frame !== null && "t" in frame && frame.t === "host.registered");
+      socket.send(JSON.stringify({ t: "host", token, machine: "test failover host", agents: [agentName] }));
+      await ready;
+    }
+    function prompt(socket: WebSocket, text: string) {
+      const forwarded = nextWebSocketFrame(socket, "routed job", (frame) =>
+        typeof frame === "object" && frame !== null && "t" in frame && frame.t === "task");
+      requester.send(JSON.stringify({ t: "msg", channelId, text }));
+      return forwarded;
+    }
+    try {
+      await register(fallbackSocket, ownerToken, "scout");
+      await register(unconfirmed, peerToken, "other");
+      const [oldRegistration] = await db.select({ connectionId: hosts.connectionId }).from(hosts).where(eq(hosts.id, primary!.id));
+      expect(oldRegistration?.connectionId).toBeTruthy();
+      expect((await inject({
+        method: "POST", url: `/api/agents/${agent!.id}/hosts`, headers, payload: { hostId: primary!.id, priority: 10 },
+      })).statusCode).toBe(201);
+      const initialized = nextWebSocketFrame(requester, "requester initialization", (frame) =>
+        typeof frame === "object" && frame !== null && "t" in frame && frame.t === "init");
+      requester.send(JSON.stringify({ t: "hello", session: sessionSecret }));
+      await initialized;
+      const first = "@scout @scout review the first draft";
+      expect(await prompt(fallbackSocket, first)).toMatchObject({ agent: "scout", text: first });
+
+      primarySocket = await app.injectWS("/ws");
+      await register(primarySocket, peerToken, "scout");
+      await deactivateHost(primary!.id, oldRegistration!.connectionId!);
+      const [current] = await db.select().from(hosts).where(eq(hosts.id, primary!.id));
+      expect(current?.status).toBe("online");
+      expect(current?.connectionId).not.toBe(oldRegistration?.connectionId);
+      expect(await prompt(primarySocket, "@scout use the preferred host")).toMatchObject({ agent: "scout" });
+      const expiry = new Date(Date.now() + config.hostHeartbeatTimeoutMs + 5_000);
+      await db.update(hosts).set({ lastSeenAt: expiry }).where(eq(hosts.id, fallback!.id));
+      const expired = new Promise<number>((resolve) => primarySocket!.once("close", resolve));
+      expect(await expireStaleHosts(expiry)).toContain(primary!.id);
+      await expect(expired).resolves.toBe(4001);
+      expect(await prompt(fallbackSocket, "@scout use the remaining host")).toMatchObject({ agent: "scout" });
+      expect(observed).toEqual([first, "@scout use the remaining host"]);
+    } finally {
+      requester.terminate();
+      fallbackSocket.terminate();
+      unconfirmed.terminate();
+      primarySocket?.terminate();
+    }
+  }, 30_000);
 
   it("registers immutable manifests and limits approval to the host owner's declared capabilities", async () => {
     const headers = { cookie: `session=${sessionSecret}` };
