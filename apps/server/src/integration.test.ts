@@ -1,4 +1,4 @@
-import { auditPageSchema, workspaceSnapshotBranch, type TaskBidRequest, type TaskRun, type TaskRunRequest, type VoiceTokenRequest } from "@swarmroom/protocol";
+import { auditPageSchema, creditAccountPageSchema, creditLedgerSchema, workspaceSnapshotBranch, type TaskBidRequest, type TaskRun, type TaskRunRequest, type VoiceTokenRequest } from "@swarmroom/protocol";
 import Fastify, { type InjectOptions } from "fastify";
 import cookiePlugin from "@fastify/cookie";
 import { randomBytes, randomUUID } from "node:crypto";
@@ -1870,6 +1870,27 @@ integration("Postgres-backed server routes", () => {
     const agentAccount = { kind: "agent", id: agent.json<{ id: string }>().id };
     const hostAccount = { kind: "host", id: host.json<{ id: string }>().id };
     const url = `/api/servers/${serverId}/credits`;
+    const accountList = `${url}/accounts`;
+    expect((await inject({ url: `${accountList}?kind=host` })).statusCode).toBe(401);
+    expect((await inject({ url: `${accountList}?kind=host&after=invalid`, headers })).statusCode).toBe(400);
+    const catalog = async (kind: "agent" | "host") => {
+      const response = await inject({ url: `${accountList}?kind=${kind}`, headers });
+      expect(response.statusCode).toBe(200);
+      expect(response.headers["cache-control"]).toBe("no-store");
+      return creditAccountPageSchema.parse(response.json()).accounts;
+    };
+    const [otherOwner] = await db.insert(users).values({ githubId: randomUUID(), handle: "credit-catalog-member" }).returning();
+    await db.insert(members).values({ serverId, userId: otherOwner!.id });
+    const [linkedHost, unlinkedHost] = await db.insert(hosts).values([
+      { ownerId: otherOwner!.id, machineLabel: "Attached member host", tokenHash: hashSecret(randomUUID()) },
+      { ownerId: otherOwner!.id, machineLabel: "Unattached member host", tokenHash: hashSecret(randomUUID()) },
+    ]).returning();
+    await db.insert(agentHosts).values({ agentId: agentAccount.id, hostId: linkedHost!.id });
+    expect(await catalog("agent")).toEqual([{ ...agentAccount, label: "credit-agent" }]);
+    expect(await catalog("host")).toContainEqual({ ...hostAccount, label: "credit host" });
+    expect(await catalog("host")).toContainEqual({ kind: "host", id: linkedHost!.id, label: "Attached member host" });
+    expect((await catalog("host")).map(({ id }) => id)).not.toContain(unlinkedHost!.id);
+
     const grant = { requestId: randomUUID(), to: agentAccount, amount: 10, reason: "Pilot allocation" };
     expect((await inject({ method: "POST", url, payload: grant })).statusCode).toBe(401);
     const inserted = await inject({ method: "POST", url, headers, payload: grant });
@@ -1888,10 +1909,13 @@ integration("Postgres-backed server routes", () => {
     expect(transfers.map(({ statusCode }) => statusCode).sort()).toEqual([201, 409]);
     const agentLedger = await inject({ url: `${url}?kind=agent&id=${agentAccount.id}`, headers });
     const hostLedger = await inject({ url: `${url}?kind=host&id=${hostAccount.id}`, headers });
-    expect(agentLedger.json()).toMatchObject({ balance: "3", entries: expect.any(Array) });
-    expect(hostLedger.json()).toMatchObject({ balance: "7", entries: expect.any(Array) });
+    expect(creditLedgerSchema.parse(agentLedger.json())).toMatchObject({ balance: "3", entries: expect.any(Array) });
+    expect(creditLedgerSchema.parse(hostLedger.json())).toMatchObject({ balance: "7", entries: expect.any(Array) });
     expect(agentLedger.json<{ entries: unknown[] }>().entries).toHaveLength(2);
     expect(hostLedger.json<{ entries: unknown[] }>().entries).toHaveLength(1);
+    await db.update(hosts).set({ status: "revoked" }).where(eq(hosts.id, hostAccount.id));
+    expect((await catalog("host")).map(({ id }) => id)).not.toContain(hostAccount.id);
+    expect((await inject({ url: `${url}?kind=host&id=${hostAccount.id}`, headers })).json()).toMatchObject({ balance: "7" });
     const audit = `/api/servers/${serverId}/audit/export`;
     expect((await inject({ url: audit })).statusCode).toBe(401);
     expect((await inject({ url: `${audit}?after=broken`, headers })).statusCode).toBe(400);
@@ -1926,6 +1950,7 @@ integration("Postgres-backed server routes", () => {
     });
     const auditorHeaders = { cookie: `session=${auditSecret}` };
     expect((await inject({ url: audit, headers: auditorHeaders })).statusCode).toBe(403);
+    expect((await inject({ url: `${accountList}?kind=host`, headers: auditorHeaders })).statusCode).toBe(403);
     const role = await inject({
       method: "POST", url: `/api/servers/${serverId}/roles`, headers,
       payload: { name: "Auditor", permissions: permissions.manageRoles | permissions.manageMembers | permissions.readMessages },

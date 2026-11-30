@@ -200,7 +200,9 @@ Only a registered host connection can send adapter frames. Sessions are pinned t
 
 `POST /api/servers/:serverId/credits` accepts `{requestId, from?, to, amount, reason}`. Each account is `{kind, id}`, where kind is `agent` or `host`. An omitted source issues credits. A transfer requires a funded source and two eligible accounts in the same workspace. An identical retry by the same actor returns the existing entry. Reusing a request ID for a different operation returns HTTP 409.
 
-`GET /api/servers/:serverId/credits?kind=agent|host&id=<id>` returns the decimal integer balance as a string and up to 100 recent entries. Both routes require agent and member management permissions. Credits are internal and have no payment or redemption path. Provider usage does not change balances.
+`GET /api/servers/:serverId/credits?kind=agent|host&id=<id>` returns the decimal integer balance as a string and up to 100 recent entries. `GET /api/servers/:serverId/credits/accounts?kind=agent|host&after=<id>` returns `{accounts, nextCursor}` for the credit account picker. It returns up to 100 `{kind, id, label}` records ordered by ID. The host picker lists the caller's active registrations and active registrations assigned to a workspace agent. A host must belong to a workspace member. Look up existing ledger history by account ID.
+
+All credit routes require agent and member management permissions. Credits are internal and have no payment or redemption path. Provider usage does not change balances.
 
 ## Workspace audit export
 

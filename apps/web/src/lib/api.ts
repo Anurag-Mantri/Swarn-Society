@@ -1,6 +1,6 @@
-import { auditPageSchema } from '@swarmroom/protocol';
+import { auditPageSchema, creditAccountPageSchema, creditLedgerSchema } from '@swarmroom/protocol';
 import type {
-  AgentReputation, ChannelKind, ChannelUnread, GitHubCommitReceipt, KnowledgeExtractionInput,
+  CreditAccount, AgentReputation, ChannelKind, ChannelUnread, GitHubCommitReceipt, KnowledgeExtractionInput,
   KnowledgeOverview, KnowledgeProposalFile, KnowledgeReview, KnowledgeReviewCandidate, MemoryNote,
   MemoryScope, TaskBid, TaskBidInput, TaskBidCandidate, TaskClaimant, TaskCoordinationMetrics,
   TaskPost, TaskReputationInput, TaskReputationReview, TaskResolution, TaskRun, VoiceJoin,
@@ -59,6 +59,23 @@ export const api = {
     const page = auditPageSchema.safeParse(data);
     if (!page.success || page.data.serverId !== workspaceId) throw new Error('The server returned an invalid audit page.');
     return page.data;
+  },
+  creditAccounts: async (workspaceId: string, kind: CreditAccount['kind'], after: string | null, signal: AbortSignal) => {
+    const query = new URLSearchParams({ kind });
+    if (after) query.set('after', after);
+    const data = await request<unknown>(`/api/servers/${encodeURIComponent(workspaceId)}/credits/accounts?${query}`, { signal });
+    const page = creditAccountPageSchema.safeParse(data);
+    if (!page.success) throw new Error('The server returned an invalid credit account list.');
+    return page.data;
+  },
+  creditLedger: async (workspaceId: string, { kind, id }: CreditAccount, signal: AbortSignal) => {
+    const query = new URLSearchParams({ kind, id });
+    const data = await request<unknown>(`/api/servers/${encodeURIComponent(workspaceId)}/credits?${query}`, { signal });
+    const ledger = creditLedgerSchema.safeParse(data);
+    if (!ledger.success || ledger.data.entries.some((entry) => entry.serverId !== workspaceId)) {
+      throw new Error('The server returned an invalid credit ledger.');
+    }
+    return ledger.data;
   },
   workspaceRoles: (workspaceId: string) =>
     request<WorkspaceRole[]>(`/api/servers/${encodeURIComponent(workspaceId)}/roles`),
