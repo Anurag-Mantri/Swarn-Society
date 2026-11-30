@@ -2,16 +2,17 @@ import { randomUUID } from "node:crypto";
 import cookie from "@fastify/cookie";
 import rateLimit from "@fastify/rate-limit";
 import websocket from "@fastify/websocket";
-import { createAgentSchema, createChannelSchema, createHostSchema, inboundFrameSchema, threadedHostProtocolVersion, type TaskBidRequest, type TaskBidResponse, type TaskRunCancel, type TaskRunRequest, type TaskRunResponse, type VoiceGrant, type VoiceTokenRequest } from "@swarmroom/protocol";
-import { eq, and, lt, ne } from "drizzle-orm";
+import { inboundFrameSchema, threadedHostProtocolVersion, type TaskBidRequest, type TaskBidResponse, type TaskRunCancel, type TaskRunRequest, type TaskRunResponse, type VoiceGrant, type VoiceTokenRequest } from "@swarmroom/protocol";
+import { eq, and, lt } from "drizzle-orm";
 import Fastify from "fastify";
 import type { WebSocket } from "ws";
-import { z } from "zod";
 import { alias } from "drizzle-orm/pg-core";
 import { loadOidcWorkspaces } from "./auth/oidc-settings.js";
-import { setSessionCookie } from "./auth/session-cookie.js";
+import { githubAuthRoutes } from "./routes/github-auth.js";
+import { workspaceAdminRoutes } from "./routes/workspace-admin.js";
+import { hostManagementRoutes } from "./routes/host-management.js";
 import { workspaceOidcRoutes } from "./routes/oidc.js";
-import { requireUser, getUserBySessionSecret } from "./auth.js";
+import { getUserBySessionSecret } from "./auth.js";
 import { config } from "./config.js";
 import { db, pool } from "./db/index.js";
 import {
@@ -20,15 +21,10 @@ import {
   agentHosts,
   channels,
   hosts,
-  memberRoles,
   members,
-  roles,
-  sessions,
-  users,
-  servers,
 } from "./db/schema.js";
-import { allPermissions, defaultMemberPermissions, permissions } from "./permissions.js";
-import { hasChannelPermission, hasServerPermission } from "./channel-access.js";
+import { permissions } from "./permissions.js";
+import { hasChannelPermission } from "./channel-access.js";
 import { storeMessage } from "./messages/storage.js";
 import { threadRootExists } from "./message-threads.js";
 import { creditRoutes } from "./routes/credits.js";
@@ -58,7 +54,7 @@ import { agentDirectoryRoutes } from "./routes/agent-directory.js";
 import { activateHost, deactivateHost } from "./hosts/registration.js";
 import { HostRequestBroker } from "./hosts/request-broker.js";
 import { taskBidSuggestionRoutes } from "./routes/task-bid-suggestions.js";
-import { createSecret, hashSecret } from "./security.js";
+import { hashSecret } from "./security.js";
 
 export const app = Fastify({
   logger: {
@@ -84,6 +80,8 @@ await app.register(websocket, {
   options: { maxPayload: 256 * 1024 },
 });
 await app.register(workspaceOidcRoutes, { providers: ssoProviders, publicOrigin });
+await app.register(githubAuthRoutes);
+await app.register(workspaceAdminRoutes);
 await app.register(channelRestrictionRoutes);
 await app.register(messageHistoryRoutes);
 await app.register(unreadNotificationRoutes);
@@ -139,6 +137,13 @@ function disconnectHost(host: HostConnection, code: number, reason: string) {
   host.socket.close(code, reason);
 }
 
+await app.register(hostManagementRoutes, {
+  disconnect: (hostId, reason) => {
+    for (const connection of hostConnections) {
+      if (connection.hostId === hostId) disconnectHost(connection, 1008, reason);
+    }
+  },
+});
 await app.register(voiceRoutes, {
   broker: voiceBroker,
   findConnection: (hostId, tokenHash, connectionId) => {
@@ -181,37 +186,6 @@ export async function flushHostStatusUpdates(): Promise<void> {
   await Promise.all(pendingHostStatusUpdates);
 }
 
-const roleInputSchema = z.object({
-  name: z.string().trim().min(1).max(100).refine((name) => !["member", "owner"].includes(name.toLowerCase())),
-  permissions: z.number().int().nonnegative().max(allPermissions),
-}).strict();
-
-const oauthQuerySchema = z.object({
-  code: z.string().min(1).max(4096),
-  state: z.string().min(1).max(512),
-}).strict();
-
-const githubTokenSchema = z.object({
-  access_token: z.string().min(1).optional(),
-  error: z.string().optional(),
-});
-
-const githubProfileSchema = z.object({
-  id: z.number().int().positive(),
-  login: z.string().trim().min(1).max(100),
-  avatar_url: z.string().url().optional(),
-});
-
-const memberInputSchema = z.object({
-  userId: z.string().uuid(),
-  roleId: z.string().uuid().optional(),
-}).strict();
-
-const hostAssignmentInputSchema = z.object({
-  hostId: z.string().uuid(),
-  priority: z.number().int().min(0).max(10_000).default(100),
-}).strict();
-
 export async function expireStaleHosts(now = new Date()): Promise<string[]> {
   const cutoff = new Date(now.getTime() - config.hostHeartbeatTimeoutMs);
   const expired = await db.update(hosts).set({ status: "offline" })
@@ -246,338 +220,6 @@ async function broadcastChannel(channelId: string, payload: unknown, excludedUse
 app.get("/health", async () => {
   await pool.query("SELECT 1");
   return { ok: true };
-});
-
-app.get("/auth/github", async (request, reply) => {
-  if (!config.githubClientId) {
-    return reply.code(503).send({ error: "GITHUB_CLIENT_ID is not configured" });
-  }
-  const state = createSecret();
-  reply.setCookie("oauth_state", state, {
-    httpOnly: true,
-    secure: process.env.NODE_ENV === "production",
-    sameSite: "lax",
-    path: "/",
-    maxAge: 600,
-  });
-  const url = new URL("https://github.com/login/oauth/authorize");
-  url.searchParams.set("client_id", config.githubClientId);
-  url.searchParams.set("redirect_uri", config.githubCallbackUrl);
-  url.searchParams.set("scope", "read:user");
-  url.searchParams.set("state", state);
-  return reply.redirect(url.toString());
-});
-
-app.get("/auth/github/callback", async (request, reply) => {
-  if (!config.githubClientId || !config.githubClientSecret) {
-    return reply.code(503).send({ error: "GitHub OAuth is not configured" });
-  }
-  const query = oauthQuerySchema.safeParse(request.query);
-  if (!query.success || query.data.state !== request.cookies.oauth_state) {
-    return reply.code(400).send({ error: "Invalid OAuth state" });
-  }
-
-  let tokenResponse: Response;
-  try {
-    tokenResponse = await fetch("https://github.com/login/oauth/access_token", {
-      method: "POST",
-      headers: { accept: "application/json", "content-type": "application/json" },
-      body: JSON.stringify({
-        client_id: config.githubClientId,
-        client_secret: config.githubClientSecret,
-        code: query.data.code,
-        redirect_uri: config.githubCallbackUrl,
-      }),
-      signal: AbortSignal.timeout(10_000),
-    });
-  } catch {
-    return reply.code(502).send({ error: "Could not contact GitHub" });
-  }
-  if (!tokenResponse.ok) {
-    return reply.code(502).send({ error: "GitHub rejected the OAuth code" });
-  }
-  const tokenResult = githubTokenSchema.safeParse(await tokenResponse.json().catch(() => null));
-  if (!tokenResult.success || !tokenResult.data.access_token) {
-    return reply.code(502).send({ error: "GitHub did not return an access token" });
-  }
-
-  let profileResponse: Response;
-  try {
-    profileResponse = await fetch("https://api.github.com/user", {
-      headers: {
-        accept: "application/vnd.github+json",
-        authorization: `Bearer ${tokenResult.data.access_token}`,
-        "user-agent": "Swarmroom",
-      },
-      signal: AbortSignal.timeout(10_000),
-    });
-  } catch {
-    return reply.code(502).send({ error: "Could not contact GitHub" });
-  }
-  if (!profileResponse.ok) {
-    return reply.code(502).send({ error: "Could not read GitHub profile" });
-  }
-  const profileResult = githubProfileSchema.safeParse(await profileResponse.json().catch(() => null));
-  if (!profileResult.success) return reply.code(502).send({ error: "GitHub returned an invalid profile" });
-  const profile = profileResult.data;
-  const [user] = await db.insert(users).values({
-    githubId: String(profile.id),
-    handle: profile.login,
-    avatarUrl: profile.avatar_url,
-  }).onConflictDoUpdate({
-    target: users.githubId,
-    set: { handle: profile.login, avatarUrl: profile.avatar_url },
-  }).returning();
-  if (!user) {
-    return reply.code(500).send({ error: "Could not create user" });
-  }
-
-  await setSessionCookie(reply, user.id, 30 * 24 * 60 * 60);
-  reply.clearCookie("oauth_state", { path: "/" });
-  return reply.redirect("/");
-});
-
-app.post("/auth/logout", async (request, reply) => {
-  const cookie = request.cookies.session;
-  if (cookie) {
-    await db.update(sessions).set({ revokedAt: new Date() })
-      .where(eq(sessions.secretHash, hashSecret(cookie)));
-  }
-  reply.clearCookie("session", { path: "/" });
-  return reply.send({ ok: true });
-});
-
-app.get("/api/me", async (request, reply) => {
-  const user = await requireUser(request, reply);
-  if (!user) return;
-  return reply.send({ id: user.id, handle: user.handle, avatarUrl: user.avatarUrl });
-});
-
-app.post("/api/servers", async (request, reply) => {
-  const user = await requireUser(request, reply);
-  if (!user) return;
-  const parsed = z.object({ name: z.string().trim().min(1) }).strict().safeParse(request.body);
-  if (!parsed.success) return reply.code(400).send({ error: "Provide a workspace name." });
-  const name = parsed.data.name;
-  const server = await db.transaction(async (transaction) => {
-    const inserted = await transaction.insert(servers).values({
-      name,
-      ownerId: user.id,
-    }).returning();
-    const created = inserted[0];
-    if (!created) return null;
-    await transaction.insert(members).values({ serverId: created.id, userId: user.id });
-    const insertedRoles = await transaction.insert(roles).values([
-      { serverId: created.id, name: "Member", permissions: defaultMemberPermissions },
-      { serverId: created.id, name: "Owner", permissions: allPermissions },
-    ]).returning();
-    const ownerRole = insertedRoles.find((role) => role.name === "Owner");
-    if (!ownerRole) throw new Error("Could not create owner role");
-    await transaction.insert(memberRoles).values({
-      serverId: created.id,
-      userId: user.id,
-      roleId: ownerRole.id,
-    });
-    return created;
-  });
-  if (!server) return reply.code(500).send({ error: "Could not create server" });
-  return reply.code(201).send(server);
-});
-
-app.get("/api/servers/:serverId/roles", async (request, reply) => {
-  const user = await requireUser(request, reply);
-  if (!user) return;
-  const params = request.params as { serverId: string };
-  if (!await hasServerPermission(params.serverId, user.id, permissions.readMessages)) {
-    return reply.code(403).send({ error: "Not allowed to view server roles" });
-  }
-  const rows = await db.select({ id: roles.id, name: roles.name, permissions: roles.permissions })
-    .from(roles).where(eq(roles.serverId, params.serverId));
-  return reply.send(rows);
-});
-
-app.post("/api/servers/:serverId/roles", async (request, reply) => {
-  const user = await requireUser(request, reply);
-  if (!user) return;
-  const params = request.params as { serverId: string };
-  if (!await hasServerPermission(params.serverId, user.id, permissions.manageRoles)) {
-    return reply.code(403).send({ error: "Not allowed to manage server roles" });
-  }
-  const parsed = roleInputSchema.safeParse(request.body);
-  if (!parsed.success) return reply.code(400).send({ error: "Invalid role" });
-  const inserted = await db.insert(roles).values({
-    serverId: params.serverId,
-    name: parsed.data.name,
-    permissions: parsed.data.permissions,
-  }).returning({ id: roles.id, serverId: roles.serverId, name: roles.name, permissions: roles.permissions });
-  return reply.code(201).send(inserted[0]);
-});
-
-app.post("/api/servers/:serverId/members", async (request, reply) => {
-  const user = await requireUser(request, reply);
-  if (!user) return;
-  const params = request.params as { serverId: string };
-  if (!await hasServerPermission(params.serverId, user.id, permissions.manageMembers)) {
-    return reply.code(403).send({ error: "Not allowed to manage server members" });
-  }
-  const parsed = memberInputSchema.safeParse(request.body);
-  if (!parsed.success) return reply.code(400).send({ error: "Invalid member" });
-  if (parsed.data.roleId && !await hasServerPermission(params.serverId, user.id, permissions.manageRoles)) {
-    return reply.code(403).send({ error: "Managing roles is required to assign a role" });
-  }
-  const roleRows = parsed.data.roleId
-    ? await db.select().from(roles).where(and(eq(roles.id, parsed.data.roleId), eq(roles.serverId, params.serverId))).limit(1)
-    : await db.select().from(roles).where(and(eq(roles.serverId, params.serverId), eq(roles.name, "Member"))).limit(1);
-  const role = roleRows[0];
-  if (!role) return reply.code(404).send({ error: "Role not found" });
-  const existingUser = await db.select({ id: users.id }).from(users).where(eq(users.id, parsed.data.userId)).limit(1);
-  if (!existingUser[0]) return reply.code(404).send({ error: "User not found" });
-  await db.transaction(async (transaction) => {
-    await transaction.insert(members).values({ serverId: params.serverId, userId: parsed.data.userId }).onConflictDoNothing();
-    await transaction.insert(memberRoles).values({
-      serverId: params.serverId,
-      userId: parsed.data.userId,
-      roleId: role.id,
-    }).onConflictDoNothing();
-  });
-  return reply.code(201).send({ userId: parsed.data.userId, roleId: role.id });
-});
-
-app.post("/api/servers/:serverId/channels", async (request, reply) => {
-  const user = await requireUser(request, reply);
-  if (!user) return;
-  const params = request.params as { serverId: string };
-  if (!await hasServerPermission(params.serverId, user.id, permissions.manageChannels)) {
-    return reply.code(403).send({ error: "Not allowed to manage channels" });
-  }
-  const parsed = createChannelSchema.safeParse(request.body);
-  if (!parsed.success) {
-    return reply.code(400).send({ error: "Provide a channel name and a valid kind (text, voice, or task)." });
-  }
-  const inserted = await db.insert(channels).values({
-    serverId: params.serverId,
-    ...parsed.data,
-  }).returning();
-  return reply.code(201).send(inserted[0]);
-});
-
-app.post("/api/servers/:serverId/agents", async (request, reply) => {
-  const user = await requireUser(request, reply);
-  if (!user) return;
-  const params = request.params as { serverId: string };
-  if (!await hasServerPermission(params.serverId, user.id, permissions.manageAgents)) {
-    return reply.code(403).send({ error: "Not allowed to manage agents" });
-  }
-  const body = createAgentSchema.safeParse(request.body);
-  if (!body.success) return reply.code(400).send({ error: "Provide an agent name and an optional role." });
-  const inserted = await db.insert(agents).values({
-    serverId: params.serverId,
-    ownerId: user.id,
-    name: body.data.name,
-    role: body.data.role || "teammate",
-  }).returning();
-  return reply.code(201).send(inserted[0]);
-});
-
-app.post("/api/agents/:agentId/hosts", async (request, reply) => {
-  const user = await requireUser(request, reply);
-  if (!user) return;
-  const params = request.params as { agentId: string };
-  const parsed = hostAssignmentInputSchema.safeParse(request.body);
-  if (!parsed.success) return reply.code(400).send({ error: "Invalid host assignment" });
-  const agentRows = await db.select().from(agents).where(eq(agents.id, params.agentId)).limit(1);
-  const agent = agentRows[0];
-  if (!agent) return reply.code(404).send({ error: "Agent not found" });
-  if (agent.ownerId !== user.id && !await hasServerPermission(agent.serverId, user.id, permissions.manageAgents)) {
-    return reply.code(403).send({ error: "Not allowed to manage this agent's hosts" });
-  }
-  const hostRows = await db.select().from(hosts).where(eq(hosts.id, parsed.data.hostId)).limit(1);
-  const host = hostRows[0];
-  if (!host || host.status === "revoked") return reply.code(404).send({ error: "Host not found" });
-  const hostMembership = await db.select({ userId: members.userId }).from(members)
-    .where(and(eq(members.serverId, agent.serverId), eq(members.userId, host.ownerId))).limit(1);
-  if (!hostMembership[0]) return reply.code(400).send({ error: "Host owner must belong to the agent's server" });
-  await db.insert(agentHosts).values({
-    agentId: agent.id,
-    hostId: host.id,
-    priority: parsed.data.priority,
-    enabled: true,
-  }).onConflictDoUpdate({
-    target: [agentHosts.agentId, agentHosts.hostId],
-    set: { priority: parsed.data.priority, enabled: true },
-  });
-  return reply.code(201).send({ agentId: agent.id, hostId: host.id, priority: parsed.data.priority });
-});
-
-app.post("/api/hosts", async (request, reply) => {
-  const user = await requireUser(request, reply);
-  if (!user) return;
-  const body = createHostSchema.safeParse(request.body);
-  if (!body.success) return reply.code(400).send({ error: "Provide a valid machine name." });
-  const token = createSecret();
-  const inserted = await db.insert(hosts).values({
-    ownerId: user.id,
-    machineLabel: body.data.machine,
-    tokenHash: hashSecret(token),
-  }).returning();
-  const host = inserted[0];
-  if (!host) return reply.code(500).send({ error: "Could not register host" });
-  return reply.code(201).header("Cache-Control", "no-store").send({ id: host.id, machine: host.machineLabel, token });
-});
-
-app.get("/api/hosts", async (request, reply) => {
-  const user = await requireUser(request, reply);
-  if (!user) return;
-  const rows = await db.select({
-    id: hosts.id,
-    machine: hosts.machineLabel,
-    status: hosts.status,
-    lastSeenAt: hosts.lastSeenAt,
-  }).from(hosts).where(eq(hosts.ownerId, user.id)).orderBy(hosts.machineLabel, hosts.id);
-  return reply.header("Cache-Control", "no-store").send(rows);
-});
-
-app.delete("/api/hosts/:hostId", async (request, reply) => {
-  const user = await requireUser(request, reply);
-  if (!user) return;
-  const params = request.params as { hostId: string };
-  const revoked = await db.update(hosts).set({ status: "revoked", lastSeenAt: null, connectionId: null })
-    .where(and(eq(hosts.id, params.hostId), eq(hosts.ownerId, user.id)))
-    .returning({ id: hosts.id });
-  if (!revoked[0]) return reply.code(404).send({ error: "Host not found" });
-  for (const connection of hostConnections) {
-    if (connection.hostId === revoked[0].id) disconnectHost(connection, 1008, "Host revoked");
-  }
-  return reply.send({ ok: true });
-});
-
-app.post("/api/hosts/:hostId/rotate", async (request, reply) => {
-  const user = await requireUser(request, reply);
-  if (!user) return;
-  const params = request.params as { hostId: string };
-  const ownedHost = await db.select({ id: hosts.id, status: hosts.status, tokenHash: hosts.tokenHash }).from(hosts)
-    .where(and(eq(hosts.id, params.hostId), eq(hosts.ownerId, user.id))).limit(1);
-  if (!ownedHost[0]) return reply.code(404).send({ error: "Host not found" });
-  if (ownedHost[0].status === "revoked") {
-    return reply.code(409).send({ error: "A revoked host cannot be rotated" });
-  }
-  const token = createSecret();
-  const rotated = await db.update(hosts).set({
-    tokenHash: hashSecret(token),
-    status: "offline",
-    lastSeenAt: null,
-    connectionId: null,
-  }).where(and(
-    eq(hosts.id, params.hostId),
-    eq(hosts.ownerId, user.id),
-    eq(hosts.tokenHash, ownedHost[0].tokenHash),
-    ne(hosts.status, "revoked"),
-  )).returning({ id: hosts.id });
-  if (!rotated[0]) return reply.code(409).send({ error: "Host is no longer active" });
-  for (const connection of hostConnections) {
-    if (connection.hostId === rotated[0].id) disconnectHost(connection, 1008, "Host token rotated");
-  }
-  return reply.header("Cache-Control", "no-store").send({ id: rotated[0].id, token });
 });
 
 app.get("/ws", { websocket: true }, (socket: WebSocket, request) => {
