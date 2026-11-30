@@ -4,7 +4,7 @@ import type {
   MemoryScope, TaskBid, TaskBidInput, TaskBidCandidate, TaskClaimant, TaskCoordinationMetrics,
   TaskPost, TaskReputationInput, TaskReputationReview, TaskResolution, VoiceJoin,
   VoiceSettings,
-  WorkspaceAccess, WorkspaceMember, WorkspaceRole, ChannelRestriction,
+  AgentHost, PersonalHost, WorkspaceAccess, WorkspaceAgent, WorkspaceMember, WorkspaceRole, ChannelRestriction,
 } from '@swarmroom/protocol';
 
 export type Profile = { id: string; handle: string; avatarUrl: string | null };
@@ -72,6 +72,18 @@ export const api = {
     request<ChannelUnread[]>(`/api/servers/${encodeURIComponent(serverId)}/unread`),
   markChannelRead: (channelId: string, messageId: string) =>
     post<{ ok: boolean }>(`/api/channels/${encodeURIComponent(channelId)}/read`, { messageId }),
+  workspaceAgents: (workspaceId: string) =>
+    request<WorkspaceAgent[]>(`/api/servers/${encodeURIComponent(workspaceId)}/agents`),
+  createAgent: (workspaceId: string, name: string, role: string) =>
+    post<{ id: string }>(`/api/servers/${encodeURIComponent(workspaceId)}/agents`, { name, role }),
+  agentHosts: (agentId: string) =>
+    request<AgentHost[]>(`/api/agents/${encodeURIComponent(agentId)}/hosts`),
+  authorizeAgentHost: (agentId: string, hostId: string, priority: number) =>
+    post<{ hostId: string; priority: number }>(`/api/agents/${encodeURIComponent(agentId)}/hosts`, { hostId, priority }),
+  personalHosts: () => request<PersonalHost[]>('/api/hosts'),
+  registerHost: (machine: string) => post<{ id: string; machine: string; token: string }>('/api/hosts', { machine }),
+  rotateHost: (hostId: string) => post<{ id: string; token: string }>(`/api/hosts/${encodeURIComponent(hostId)}/rotate`),
+  revokeHost: (hostId: string) => request<{ ok: boolean }>(`/api/hosts/${encodeURIComponent(hostId)}`, { method: 'DELETE' }),
   messages: (channelId: string, threadId?: string) => request<Message[]>(
     `/api/channels/${encodeURIComponent(channelId)}/messages${threadId ? `?threadId=${encodeURIComponent(threadId)}` : ''}`
   ),

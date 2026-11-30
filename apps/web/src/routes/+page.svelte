@@ -2,6 +2,7 @@
   import { onMount } from 'svelte';
   import { errorSchema, initSchema, messageSchema, workspacePermissions, workspaceSsoIdSchema } from '@swarmroom/protocol';
   import type { WorkspaceAccess } from '@swarmroom/protocol';
+  import WorkspaceAgents from '$lib/WorkspaceAgents.svelte';
   import WorkspaceAccessSettings from '$lib/WorkspaceAccessSettings.svelte';
   import VoiceRoom from '$lib/VoiceRoom.svelte';
   import WorkspaceMemory from '$lib/WorkspaceMemory.svelte';
@@ -20,7 +21,7 @@
   let channels = $state<Channel[]>([]);
   let workspaceId = $state('');
   let workspaceAccess = $state<WorkspaceAccess | null>(null);
-  let view = $state<'chat' | 'files' | 'tasks' | 'knowledge' | 'memory' | 'access'>('chat');
+  let view = $state<'chat' | 'files' | 'tasks' | 'knowledge' | 'memory' | 'access' | 'agents'>('chat');
   let channelId = $state('');
   let messages = $state<Message[]>([]);
   let unread = $state<Record<string, number>>({});
@@ -356,6 +357,7 @@
           {/if}
           <button type="button" aria-pressed={view === 'files'} onclick={() => { view = 'files'; }}>Files</button>
           <button type="button" aria-pressed={view === 'memory'} onclick={() => { view = 'memory'; }}>Memory</button>
+          <button type="button" aria-pressed={view === 'agents'} onclick={() => { view = 'agents'; }}>Agents</button>
           {#if canManageAccess}<button type="button" aria-pressed={view === 'access'} onclick={() => { view = 'access'; }}>Access</button>{/if}
           <button type="button" aria-pressed={view === 'knowledge'} onclick={() => { view = 'knowledge'; }}>Knowledge</button>
         </div>
@@ -405,7 +407,12 @@
         {#if status === 'disconnected'}<button type="button" onclick={connect}>Reconnect</button>{/if}
       </div>
       {#if error}<div class="alert" role="alert">{error}</div>{/if}
-      {#if workspace && view === 'access' && workspaceAccess && canManageAccess}
+      {#if workspace && view === 'agents'}
+        {#key workspaceId}
+          <WorkspaceAgents {workspaceId} userId={profile.id}
+            canManage={Boolean(workspaceAccess && (workspaceAccess.permissions & workspacePermissions.manageAgents))} />
+        {/key}
+      {:else if workspace && view === 'access' && workspaceAccess && canManageAccess}
         {#key workspaceId}
           <WorkspaceAccessSettings {workspaceId} access={workspaceAccess} onAccessChange={() => { socket?.close(); connect(); }} />
         {/key}

@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import cookie from "@fastify/cookie";
 import rateLimit from "@fastify/rate-limit";
 import websocket from "@fastify/websocket";
-import { createChannelSchema, inboundFrameSchema, threadedHostProtocolVersion, type TaskBidRequest, type TaskBidResponse, type VoiceGrant, type VoiceTokenRequest } from "@swarmroom/protocol";
+import { createAgentSchema, createChannelSchema, createHostSchema, inboundFrameSchema, threadedHostProtocolVersion, type TaskBidRequest, type TaskBidResponse, type VoiceGrant, type VoiceTokenRequest } from "@swarmroom/protocol";
 import { eq, and, lt, ne } from "drizzle-orm";
 import Fastify from "fastify";
 import type { WebSocket } from "ws";
@@ -53,6 +53,7 @@ import { workspaceAccessRoutes } from "./routes/workspace-access.js";
 import { workspaceDirectoryRoutes } from "./routes/workspace-directory.js";
 import { closeAdapterSessions, handleAdapterFrame, type AdapterConnection } from "./extensions/adapter-session.js";
 import { voiceRoutes } from "./routes/voice.js";
+import { agentDirectoryRoutes } from "./routes/agent-directory.js";
 import { activateHost, deactivateHost } from "./hosts/registration.js";
 import { HostRequestBroker } from "./hosts/request-broker.js";
 import { taskBidSuggestionRoutes } from "./routes/task-bid-suggestions.js";
@@ -154,6 +155,9 @@ await app.register(taskBidSuggestionRoutes, {
       send: (frame) => host.socket.send(JSON.stringify(frame)),
     } : undefined;
   },
+});
+await app.register(agentDirectoryRoutes, {
+  isReady: (hostId, tokenHash, connectionId, name) => liveHost(hostId, tokenHash, connectionId)?.registeredAgents.has(name) === true,
 });
 const pendingHostStatusUpdates = new Set<Promise<unknown>>();
 const usageRequesterMembers = alias(members, "usage_requester_members");
@@ -450,15 +454,13 @@ app.post("/api/servers/:serverId/agents", async (request, reply) => {
   if (!await hasServerPermission(params.serverId, user.id, permissions.manageAgents)) {
     return reply.code(403).send({ error: "Not allowed to manage agents" });
   }
-  const body = (request.body ?? {}) as { name?: string; role?: string };
-  if (!body.name || body.name.trim().length === 0) {
-    return reply.code(400).send({ error: "Agent name is required" });
-  }
+  const body = createAgentSchema.safeParse(request.body);
+  if (!body.success) return reply.code(400).send({ error: "Provide an agent name and an optional role." });
   const inserted = await db.insert(agents).values({
     serverId: params.serverId,
     ownerId: user.id,
-    name: body.name.trim(),
-    role: body.role?.trim() || "teammate",
+    name: body.data.name,
+    role: body.data.role || "teammate",
   }).returning();
   return reply.code(201).send(inserted[0]);
 });
@@ -496,19 +498,17 @@ app.post("/api/agents/:agentId/hosts", async (request, reply) => {
 app.post("/api/hosts", async (request, reply) => {
   const user = await requireUser(request, reply);
   if (!user) return;
-  const body = (request.body ?? {}) as { machine?: string };
-  if (!body.machine || body.machine.trim().length === 0) {
-    return reply.code(400).send({ error: "Machine label is required" });
-  }
+  const body = createHostSchema.safeParse(request.body);
+  if (!body.success) return reply.code(400).send({ error: "Provide a valid machine name." });
   const token = createSecret();
   const inserted = await db.insert(hosts).values({
     ownerId: user.id,
-    machineLabel: body.machine.trim(),
+    machineLabel: body.data.machine,
     tokenHash: hashSecret(token),
   }).returning();
   const host = inserted[0];
   if (!host) return reply.code(500).send({ error: "Could not register host" });
-  return reply.code(201).send({ id: host.id, machine: host.machineLabel, token });
+  return reply.code(201).header("Cache-Control", "no-store").send({ id: host.id, machine: host.machineLabel, token });
 });
 
 app.get("/api/hosts", async (request, reply) => {
@@ -519,8 +519,8 @@ app.get("/api/hosts", async (request, reply) => {
     machine: hosts.machineLabel,
     status: hosts.status,
     lastSeenAt: hosts.lastSeenAt,
-  }).from(hosts).where(eq(hosts.ownerId, user.id));
-  return reply.send(rows);
+  }).from(hosts).where(eq(hosts.ownerId, user.id)).orderBy(hosts.machineLabel, hosts.id);
+  return reply.header("Cache-Control", "no-store").send(rows);
 });
 
 app.delete("/api/hosts/:hostId", async (request, reply) => {
@@ -563,7 +563,7 @@ app.post("/api/hosts/:hostId/rotate", async (request, reply) => {
   for (const connection of hostConnections) {
     if (connection.hostId === rotated[0].id) disconnectHost(connection, 1008, "Host token rotated");
   }
-  return reply.send({ id: rotated[0].id, token });
+  return reply.header("Cache-Control", "no-store").send({ id: rotated[0].id, token });
 });
 
 app.get("/ws", { websocket: true }, (socket: WebSocket, request) => {
