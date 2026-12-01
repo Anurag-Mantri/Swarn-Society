@@ -35,8 +35,8 @@ async function effectivePermissions(
   return grants & ~denials;
 }
 
-export function serverPermissionMask(serverId: string, userId: string) {
-  return effectivePermissions(serverId, userId);
+export function serverPermissionMask(serverId: string, userId: string, database?: PermissionQuery) {
+  return effectivePermissions(serverId, userId, undefined, database);
 }
 
 export async function hasServerPermission(

@@ -37,6 +37,7 @@ async function request<T>(path: string, options?: RequestInit): Promise<T> {
       : 'The request failed. Try again.';
     throw new ApiError(response.status, message);
   }
+  if (response.status === 204) return undefined as T;
   return await response.json() as T;
 }
 
@@ -87,6 +88,11 @@ export const api = {
     request<WorkspaceMember[]>(`/api/servers/${encodeURIComponent(workspaceId)}/members`),
   addWorkspaceMember: (workspaceId: string, userId: string, roleId?: string) =>
     post<{ userId: string; roleId: string }>(`/api/servers/${encodeURIComponent(workspaceId)}/members`, { userId, roleId }),
+  revokeMemberRole: (workspaceId: string, userId: string, roleId: string) =>
+    request<void>(
+      `/api/servers/${encodeURIComponent(workspaceId)}/members/${encodeURIComponent(userId)}/roles/${encodeURIComponent(roleId)}`,
+      { method: 'DELETE' },
+    ),
   channelRestrictions: (channelId: string) =>
     request<ChannelRestriction[]>(`/api/channels/${encodeURIComponent(channelId)}/role-restrictions`),
   saveChannelRestriction: (channelId: string, roleId: string, denied: number) =>

@@ -1,6 +1,8 @@
 import { z } from "zod";
 import type { ChannelKind } from "./index.js";
 
+export const workspaceAccessChangedCode = 4003;
+
 export const workspaceAccountIdSchema = z.string().uuid();
 
 export const workspacePermissions = {

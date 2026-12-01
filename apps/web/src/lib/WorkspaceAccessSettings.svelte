@@ -6,7 +6,9 @@
   import WorkspaceAuditDownload from './WorkspaceAuditDownload.svelte';
   import PermissionOptions from './PermissionOptions.svelte';
 
-  let { workspaceId, access, onAccessChange }: { workspaceId: string; access: WorkspaceAccess; onAccessChange: () => void } = $props();
+  let { workspaceId, access, canRevoke, onAccessChange }: {
+    workspaceId: string; access: WorkspaceAccess; canRevoke: boolean; onAccessChange: () => void;
+  } = $props();
   const grants = (mask: number) => (access.permissions & mask) === mask;
   const manageRoles = $derived(grants(workspacePermissions.manageRoles));
   const manageMembers = $derived(grants(workspacePermissions.manageMembers));
@@ -89,6 +91,16 @@
     });
   }
 
+  function revokeRole(userId: string, roleId: string) {
+    return mutate(async () => {
+      await api.revokeMemberRole(workspaceId, userId, roleId);
+      members = members.map((member) => member.id === userId
+        ? { ...member, roleIds: member.roleIds.filter((id) => id !== roleId) }
+        : member);
+      notice = 'Role revoked.';
+    });
+  }
+
   function saveRestriction(event: SubmitEvent) {
     event.preventDefault();
     if (!restrictionRole || loadedChannel !== channelId) return;
@@ -134,7 +146,21 @@
       {#if members.length}
         <ul>
           {#each members as member (member.id)}
-            <li><strong>{member.handle}</strong> · {member.roleIds.map((id) => roles.find((role) => role.id === id)?.name).filter(Boolean).join(', ')}</li>
+            <li>
+              <strong>{member.handle}</strong>
+              {#each member.roleIds as roleId (roleId)}
+                {@const role = roles.find((candidate) => candidate.id === roleId)}
+                {#if role}
+                  <span class="role-grant">
+                    {role.name}
+                    {#if canRevoke && role.name !== 'Owner'}
+                      <button type="button" disabled={busy} aria-label={`Revoke ${role.name} from ${member.handle}`}
+                        onclick={() => revokeRole(member.id, roleId)}>Revoke</button>
+                    {/if}
+                  </span>
+                {/if}
+              {/each}
+            </li>
           {/each}
         </ul>
       {/if}
@@ -183,6 +209,7 @@
   h2 { margin: 0; font-size: 1.05rem; }
   section section { max-width: 38rem; padding-block: 1rem; border-bottom: 1px solid var(--line); }
   ul { margin: .55rem 0; padding-left: 1.2rem; }
+  .role-grant { display: inline-flex; align-items: center; gap: .3rem; margin: .12rem .25rem; }
   .roles { display: flex; flex-wrap: wrap; gap: .35rem 1.25rem; }
   form { margin-top: .75rem; display: grid; gap: .45rem; min-width: 0; }
   form button { justify-self: start; }

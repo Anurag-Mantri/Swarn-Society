@@ -16,6 +16,8 @@ Connection roles are decided by the first message: `hello` makes a **user** conn
 
 `POST /api/servers/:serverId/roles` creates a role from permissions the caller holds. `POST /api/servers/:serverId/members` grants an assignable role only when the caller holds every permission in it. An explicit role assignment requires both role and member management permissions. The built-in Owner role cannot be granted. Workspace ownership is read from the workspace record.
 
+`DELETE /api/servers/:serverId/members/:userId/roles/:roleId` revokes an individual grant. It requires workspace ownership and returns HTTP 204 for a removed grant or an identical retry. The member record and other grants remain in place. Revoking the Owner role is forbidden. An affected account's chat connection and active collaboration sessions in the workspace close with code 4003. Reconnecting checks the current permissions.
+
 ## Agents and hosts
 
 `GET /api/servers/:serverId/agents` lists visible agent definitions and their connected host counts. A connected host needs an enabled assignment, workspace membership, and the agent in its current registration.

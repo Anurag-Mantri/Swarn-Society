@@ -21,7 +21,7 @@ import { knowledgeOverviewRoutes } from "./routes/knowledge-overview.js";
 import { unreadNotificationRoutes } from "./routes/unread-notifications.js";
 import { messageHistoryRoutes } from "./routes/message-history.js";
 import { channelRestrictionRoutes } from "./routes/channel-restrictions.js";
-import { workspaceCollaborationRoutes } from "./routes/workspace-collaboration.js";
+import { refreshWorkspaceCollaborators, workspaceCollaborationRoutes } from "./routes/workspace-collaboration.js";
 import { taskMetricsRoutes } from "./routes/task-metrics.js";
 import { taskResolutionRoutes } from "./routes/task-resolution.js";
 import { taskBidRoutes } from "./routes/task-bids.js";
@@ -36,7 +36,7 @@ import { agentDirectoryRoutes } from "./routes/agent-directory.js";
 import { taskBidSuggestionRoutes } from "./routes/task-bid-suggestions.js";
 
 import {
-  bidConnections, disconnectHostById, isAgentReady, realtimeRoutes, taskRunConnections, voiceConnections,
+  bidConnections, disconnectHostById, isAgentReady, realtimeRoutes, refreshUserWorkspaceAccess, taskRunConnections, voiceConnections,
 } from "./realtime/gateway.js";
 
 export { expireStaleHosts, flushHostStatusUpdates } from "./realtime/gateway.js";
@@ -78,7 +78,12 @@ await app.register(websocket, {
 });
 await app.register(workspaceOidcRoutes, { providers: ssoProviders, publicOrigin });
 await app.register(githubAuthRoutes);
-await app.register(workspaceAdminRoutes);
+await app.register(workspaceAdminRoutes, {
+  onRoleRevoked(serverId, userId) {
+    refreshWorkspaceCollaborators(serverId, userId);
+    refreshUserWorkspaceAccess(userId);
+  },
+});
 await app.register(channelRestrictionRoutes);
 await app.register(messageHistoryRoutes);
 await app.register(unreadNotificationRoutes);

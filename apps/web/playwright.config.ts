@@ -17,7 +17,13 @@ export default defineConfig({
     {
       command: 'pnpm --filter @swarmroom/server db:migrate && pnpm --filter @swarmroom/server start',
       cwd: fileURLToPath(new URL('../..', import.meta.url)),
-      env: { DATABASE_URL: databaseUrl, TEST_DATABASE_URL: databaseUrl, PORT: '3000', NODE_ENV: 'test' },
+      env: {
+        DATABASE_URL: databaseUrl,
+        TEST_DATABASE_URL: databaseUrl,
+        NODE_ENV: 'test',
+        PORT: '3000',
+        GITHUB_CALLBACK_URL: 'http://localhost:5173/auth/github/callback',
+      },
       url: 'http://127.0.0.1:3000/health',
     },
     {

@@ -1,6 +1,6 @@
 <script lang="ts">
   import { onMount } from 'svelte';
-  import { errorSchema, initSchema, messageSchema, workspacePermissions, workspaceSsoIdSchema } from '@swarmroom/protocol';
+  import { errorSchema, initSchema, messageSchema, workspaceAccessChangedCode, workspacePermissions, workspaceSsoIdSchema } from '@swarmroom/protocol';
   import type { WorkspaceAccess } from '@swarmroom/protocol';
   import WorkspaceCredits from '$lib/WorkspaceCredits.svelte';
   import WorkspaceAgents from '$lib/WorkspaceAgents.svelte';
@@ -229,6 +229,10 @@
       if (event.code === 1008) {
         error = 'Chat could not authenticate. Check the site address or sign in again.';
       } else {
+        if (event.code === workspaceAccessChangedCode) {
+          workspaceAccess = null;
+          if (workspaceId) void loadWorkspaceAccess(workspaceId);
+        }
         reconnect = setTimeout(connect, 2000);
       }
     });
@@ -421,7 +425,7 @@
         {#key workspaceId}<WorkspaceCredits {workspaceId} />{/key}
       {:else if workspace && view === 'access' && workspaceAccess && canManageAccess}
         {#key workspaceId}
-          <WorkspaceAccessSettings {workspaceId} access={workspaceAccess} onAccessChange={() => { socket?.close(); connect(); }} />
+          <WorkspaceAccessSettings {workspaceId} access={workspaceAccess} canRevoke={workspace.ownerId === profile.id} onAccessChange={() => { socket?.close(); connect(); }} />
         {/key}
       {:else if workspace && view === 'memory'}
         {#key workspaceId}<WorkspaceMemory {workspaceId} channels={availableChannels} />{/key}

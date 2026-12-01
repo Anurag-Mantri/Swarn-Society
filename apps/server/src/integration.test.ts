@@ -218,7 +218,19 @@ integration("Postgres-backed server routes", () => {
     });
     const reader = await createRole("Reader", permissions.readMessages, delegated);
     expect(reader.statusCode).toBe(201);
-    expect((await grant(recipient!.id, reader.json<{ id: string }>().id, delegated)).statusCode).toBe(201);
+    const { id: readerRoleId } = reader.json<{ id: string }>();
+    expect((await grant(recipient!.id, readerRoleId, delegated)).statusCode).toBe(201);
+    const revoke = (memberId: string, roleId: string, headers = owner) => inject({
+      method: "DELETE", url: `${workspace}/members/${memberId}/roles/${roleId}`, headers,
+    });
+    expect((await revoke(recipient!.id, readerRoleId, delegated)).statusCode).toBe(403);
+    expect((await revoke(userId, ownerRole!.id)).statusCode).toBe(403);
+    expect((await revoke(recipient!.id, readerRoleId)).statusCode).toBe(204);
+    expect((await revoke(recipient!.id, readerRoleId)).statusCode).toBe(204);
+    const remaining = await inject({ url: `${workspace}/members`, headers: owner });
+    expect(remaining.json()).toContainEqual({ id: recipient!.id, handle: "role-recipient", roleIds: [] });
+    expect((await revoke(delegate!.id, administer.json<{ id: string }>().id)).statusCode).toBe(204);
+    expect((await grant(recipient!.id, readerRoleId, delegated)).statusCode).toBe(403);
   });
 
   it("validates OAuth state, verifies the GitHub profile and creates a hashed session", async () => {

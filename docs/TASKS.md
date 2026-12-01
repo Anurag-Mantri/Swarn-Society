@@ -41,6 +41,7 @@ Keep each pull request on one task or a tightly related task group.
 - [x] Add role-based channel permissions.
 - [x] Manage workspace roles, membership grants, and channel restrictions in the web client.
 - [x] Limit delegated role administration to the caller’s permissions.
+- [x] Revoke a workspace role grant and revalidate open access.
 - [x] Add message threads.
 - [x] Replace the textarea with Monaco and Yjs.
 - [x] Add presence cursors and conflict-free file editing.
