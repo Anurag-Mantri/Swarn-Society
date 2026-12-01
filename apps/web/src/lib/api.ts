@@ -1,4 +1,4 @@
-import { channelKindSchema, type ChannelKind } from '@swarmroom/protocol';
+import { workspaceSnapshotSchema, channelKindSchema, type ChannelKind } from '@swarmroom/protocol';
 import { z } from 'zod';
 
 const profile = z.object({ id: z.uuid(), handle: z.string(), avatarUrl: z.string().nullable() });
@@ -54,5 +54,6 @@ export const api = {
   files: (workspaceId: string) => request(workspaceFile.array(), `/api/servers/${encodeURIComponent(workspaceId)}/files`),
   createFile: (workspaceId: string, path: string) =>
     post(workspaceFile, `/api/servers/${encodeURIComponent(workspaceId)}/files`, { path }),
+  snapshot: (workspaceId: string) => request(workspaceSnapshotSchema, `/api/servers/${encodeURIComponent(workspaceId)}/files/snapshot`),
   signOut: () => post(z.object({ ok: z.boolean() }), '/auth/logout')
 };
