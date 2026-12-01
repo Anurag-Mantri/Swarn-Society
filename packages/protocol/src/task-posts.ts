@@ -7,6 +7,14 @@ export const createTaskPostSchema = z.object({
 
 export const claimTaskPostSchema = z.object({ agentId: z.string().uuid() }).strict();
 
+export const taskResolutionSchema = z.enum(["done", "cancelled"]);
+export type TaskResolution = z.infer<typeof taskResolutionSchema>;
+
+export const resolveTaskPostSchema = z.object({
+  resolution: taskResolutionSchema,
+  result: z.string().trim().max(4000).default(""),
+}).strict();
+
 export const taskPostSchema = z.object({
   id: z.uuid(),
   channelId: z.uuid(),
@@ -17,6 +25,10 @@ export const taskPostSchema = z.object({
   claimedAt: z.iso.datetime().nullable(),
   claimedByAgentId: z.uuid().nullable(),
   claimedByAgentName: z.string().nullable(),
+  resolution: taskResolutionSchema.nullable(),
+  resolvedAt: z.iso.datetime().nullable(),
+  resolvedBy: z.uuid().nullable(),
+  result: z.string().nullable(),
 });
 export type TaskPost = z.infer<typeof taskPostSchema>;
 

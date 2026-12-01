@@ -58,3 +58,27 @@ test('submits bids and shows a conflict when another tab already approved a bid'
   await stale.reload();
   await expect(stale.getByText('Claimed by reviewer')).toBeVisible();
 });
+
+test('persists completed and cancelled states through a reload', async ({ signIn }) => {
+  const { page } = await signIn('task-resolution');
+  const { tasks } = await taskWorkspace(page);
+  await write(page.request, tasks, { title: 'Finish the review' });
+  await write(page.request, tasks, { title: 'Stop the draft' });
+  await page.goto('/');
+  const finished = page.getByRole('listitem').filter({ hasText: 'Finish the review' });
+  await finished.getByRole('button', { name: 'Claim task' }).click();
+  await finished.getByRole('button', { name: 'Complete task' }).click();
+  await finished.getByLabel('Result (optional)').fill('Review delivered');
+  await finished.getByRole('button', { name: 'Confirm completion' }).click();
+  await expect(finished.getByText('Completed', { exact: true })).toBeVisible();
+  const cancelled = page.getByRole('listitem').filter({ hasText: 'Stop the draft' });
+  await cancelled.getByRole('button', { name: 'Cancel task' }).click();
+  await cancelled.getByLabel('Cancellation reason (optional)').fill('Scope changed');
+  await cancelled.getByRole('button', { name: 'Confirm cancellation' }).click();
+  await expect(cancelled.getByText('Cancelled', { exact: true })).toBeVisible();
+  await page.reload();
+  await expect(finished.getByText('Completed', { exact: true })).toBeVisible();
+  await expect(finished.getByText('Review delivered')).toBeVisible();
+  await expect(cancelled.getByText('Cancelled', { exact: true })).toBeVisible();
+  await expect(cancelled.getByText('Scope changed')).toBeVisible();
+});
