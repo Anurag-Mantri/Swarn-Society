@@ -1,17 +1,17 @@
-import type { ChannelKind } from '@swarmroom/protocol';
+import { channelKindSchema, type ChannelKind } from '@swarmroom/protocol';
+import { z } from 'zod';
 
-export type Profile = { id: string; handle: string; avatarUrl: string | null };
-export type Workspace = { id: string; name: string; ownerId: string };
-export type Channel = { id: string; name: string; kind: ChannelKind; serverId?: string };
-export type Message = {
-  id: string;
-  channelId: string;
-  threadId: string | null;
-  body: string;
-  authorId: string;
-  authorKind: string;
-  createdAt: string;
-};
+const profile = z.object({ id: z.uuid(), handle: z.string(), avatarUrl: z.string().nullable() });
+const workspace = z.object({ id: z.uuid(), name: z.string(), ownerId: z.uuid() });
+const channel = z.object({ id: z.uuid(), name: z.string(), kind: channelKindSchema, serverId: z.uuid().optional() });
+const message = z.object({
+  id: z.uuid(), channelId: z.uuid(), threadId: z.uuid().nullable(), body: z.string(),
+  authorId: z.string(), authorKind: z.enum(['user', 'agent', 'system']), createdAt: z.iso.datetime(),
+});
+export type Profile = z.infer<typeof profile>;
+export type Workspace = z.infer<typeof workspace>;
+export type Channel = z.infer<typeof channel>;
+export type Message = z.infer<typeof message>;
 
 export class ApiError extends Error {
   constructor(readonly status: number, message: string) {
@@ -19,7 +19,7 @@ export class ApiError extends Error {
   }
 }
 
-async function request<T>(path: string, options?: RequestInit): Promise<T> {
+async function request<T>(schema: z.ZodType<T>, path: string, options?: RequestInit): Promise<T> {
   const response = await fetch(path, options);
   if (!response.ok) {
     const error: unknown = await response.json().catch(() => null);
@@ -28,24 +28,26 @@ async function request<T>(path: string, options?: RequestInit): Promise<T> {
       : 'The request failed. Try again.';
     throw new ApiError(response.status, message);
   }
-  return await response.json() as T;
+  const result = schema.safeParse(await response.json());
+  if (!result.success) throw new ApiError(response.status, 'The server returned an unexpected response. Reload and try again.');
+  return result.data;
 }
 
-function post<T>(path: string, body?: object): Promise<T> {
-  return request<T>(path, {
+function post<T>(schema: z.ZodType<T>, path: string, body?: object): Promise<T> {
+  return request(schema, path, {
     method: 'POST',
     ...(body && { headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) })
   });
 }
 
 export const api = {
-  profile: () => request<Profile>('/api/me'),
-  workspaces: () => request<Workspace[]>('/api/servers'),
-  createWorkspace: (name: string) => post<Workspace>('/api/servers', { name }),
+  profile: () => request(profile, '/api/me'),
+  workspaces: () => request(workspace.array(), '/api/servers'),
+  createWorkspace: (name: string) => post(workspace, '/api/servers', { name }),
   createChannel: (workspaceId: string, name: string, kind: ChannelKind) =>
-    post<Channel>(`/api/servers/${encodeURIComponent(workspaceId)}/channels`, { name, kind }),
-  messages: (channelId: string, threadId?: string) => request<Message[]>(
+    post(channel, `/api/servers/${encodeURIComponent(workspaceId)}/channels`, { name, kind }),
+  messages: (channelId: string, threadId?: string) => request(message.array(),
     `/api/channels/${encodeURIComponent(channelId)}/messages${threadId ? `?threadId=${encodeURIComponent(threadId)}` : ''}`
   ),
-  signOut: () => post<{ ok: boolean }>('/auth/logout')
+  signOut: () => post(z.object({ ok: z.boolean() }), '/auth/logout')
 };
