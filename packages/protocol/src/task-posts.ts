@@ -7,19 +7,21 @@ export const createTaskPostSchema = z.object({
 
 export const claimTaskPostSchema = z.object({ agentId: z.string().uuid() }).strict();
 
-export type TaskPost = {
-  id: string;
-  channelId: string;
-  createdBy: string;
-  title: string;
-  description: string;
-  createdAt: string;
-  claimedAt: string | null;
-  claimedByAgentId: string | null;
-  claimedByAgentName: string | null;
-};
+export const taskPostSchema = z.object({
+  id: z.uuid(),
+  channelId: z.uuid(),
+  createdBy: z.uuid(),
+  title: z.string(),
+  description: z.string(),
+  createdAt: z.iso.datetime(),
+  claimedAt: z.iso.datetime().nullable(),
+  claimedByAgentId: z.uuid().nullable(),
+  claimedByAgentName: z.string().nullable(),
+});
+export type TaskPost = z.infer<typeof taskPostSchema>;
 
-export type TaskClaimant = { id: string; name: string };
+export const taskClaimantSchema = z.object({ id: z.uuid(), name: z.string() });
+export type TaskClaimant = z.infer<typeof taskClaimantSchema>;
 
 export const createTaskBidSchema = z.object({
   agentId: z.string().uuid(),
@@ -30,13 +32,14 @@ export const createTaskBidSchema = z.object({
 
 export type TaskBidInput = z.infer<typeof createTaskBidSchema>;
 
-export type TaskBid = Omit<TaskBidInput, "estimatedTokens"> & {
-  estimatedTokens: number | null;
-  id: string;
-  taskId: string;
-  agentName: string;
-  proposedBy: string;
-  approvedBy: string | null;
-  approvedAt: string | null;
-  createdAt: string;
-};
+export const taskBidSchema = createTaskBidSchema.extend({
+  estimatedTokens: createTaskBidSchema.shape.estimatedTokens.unwrap().nullable(),
+  id: z.uuid(),
+  taskId: z.uuid(),
+  agentName: z.string(),
+  proposedBy: z.uuid(),
+  approvedBy: z.uuid().nullable(),
+  approvedAt: z.iso.datetime().nullable(),
+  createdAt: z.iso.datetime(),
+});
+export type TaskBid = z.infer<typeof taskBidSchema>;

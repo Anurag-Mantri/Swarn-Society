@@ -1,16 +1,11 @@
 import { and, eq } from "drizzle-orm";
 import type { FastifyPluginAsync } from "fastify";
-import { z } from "zod";
+import { channelRestrictionInputSchema, channelRestrictionParamsSchema } from "@swarmroom/protocol";
 import { requireUser } from "../auth.js";
 import { hasServerPermission } from "../channel-access.js";
 import { db } from "../db/index.js";
 import { channelRoleRestrictions, channels, roles } from "../db/schema.js";
-import { channelPermissions, permissions } from "../permissions.js";
-
-const channelRestrictionParamsSchema = z.object({ channelId: z.string().uuid(), roleId: z.string().uuid() });
-const channelRestrictionInputSchema = z.object({
-  denied: z.number().int().min(0).max(channelPermissions),
-}).strict();
+import { permissions } from "../permissions.js";
 
 export const channelRestrictionRoutes: FastifyPluginAsync = async (app) => {
   app.get("/api/channels/:channelId/role-restrictions", async (request, reply) => {
