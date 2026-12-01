@@ -1,4 +1,5 @@
 import { randomBytes, randomUUID } from "node:crypto";
+import { channel as diagnosticsChannel } from "node:diagnostics_channel";
 import WebSocket, { type RawData } from "ws";
 import { migrate } from "drizzle-orm/node-postgres/migrator";
 import { and, eq } from "drizzle-orm";
@@ -352,27 +353,38 @@ integration("Postgres-backed server routes", () => {
       await exchange(memberSocket, { t: "hello", session: outsiderSecret }, { t: "init" });
       await exchange(hostSocket, { t: "host", token: outsiderHostResponse.json().token,
         agents: ["shared-agent"], machine: "outsider host" }, { t: "host.registered" });
-      const send = (socket: WebSocket, text: string) => socket.send(JSON.stringify({ t: "msg", channelId: channel.id, text }));
+      // Wait for the handler's final permission decision, including routing after broadcast.
+      const send = async (socket: WebSocket, text: string) => {
+        const diagnostics = diagnosticsChannel("swarmroom.websocket.frame_processed");
+        let done!: () => void;
+        const completed = new Promise<void>(resolve => { done = resolve; });
+        const listener = (type: unknown) => { if (type === "msg") done(); };
+        diagnostics.subscribe(listener);
+        try {
+          socket.send(JSON.stringify({ t: "msg", channelId: channel.id, text }));
+          await completed;
+        } finally {
+          diagnostics.unsubscribe(listener);
+        }
+      };
       await restrict(2);
-      send(memberSocket, "denied-send");
-      await vi.waitFor(async () => {
-        // Use a positive control while the restriction is active.
-        const response = await app.inject({ url: historyUrl, headers: outsiderHeaders });
-        expect(response.statusCode).toBe(200);
-      });
+      await send(memberSocket, "denied-send");
+      const deniedHistory = await app.inject({ url: historyUrl, headers: outsiderHeaders });
+      expect(deniedHistory.json<Array<{ body: string }>>().map(row => row.body)).not.toContain("denied-send");
       await restrict(4);
-      const announced = nextWebSocketFrame(ownerSocket, "allowed send", (value) =>
-        typeof value === "object" && value !== null && "text" in value && value.text === "@shared-agent denied-invoke");
-      send(memberSocket, "@shared-agent denied-invoke");
-      await announced;
+      await send(memberSocket, "@shared-agent denied-invoke");
+      const allowedHistory = await app.inject({ url: historyUrl, headers: outsiderHeaders });
+      expect(allowedHistory.json<Array<{ body: string }>>().map(row => row.body)).toContain("@shared-agent denied-invoke");
+      expect(tasks).toEqual([]);
       await restrict(1);
-      send(ownerSocket, "@shared-agent hidden");
+      await send(ownerSocket, "@shared-agent hidden");
+      expect(broadcasts).not.toContain("@shared-agent hidden");
       await exchange(hostSocket, { t: "reply", channelId: channel.id, agent: "shared-agent", text: "denied-reply" },
         { code: "unauthorized_reply" });
       await exchange(hostSocket, { t: "agent.usage", channelId: channel.id, agent: "shared-agent",
         requesterId: userId, tokensIn: 1, tokensOut: 1 }, { code: "unauthorized_usage" });
       await restrict(0);
-      send(ownerSocket, "@shared-agent visible");
+      await send(ownerSocket, "@shared-agent visible");
       await vi.waitFor(() => {
         expect(tasks).toEqual(["@shared-agent visible"]);
         expect(broadcasts).toContain("@shared-agent visible");

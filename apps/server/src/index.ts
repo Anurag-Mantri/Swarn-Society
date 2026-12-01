@@ -1,3 +1,4 @@
+import { channel as diagnosticsChannel } from "node:diagnostics_channel";
 import cookie from "@fastify/cookie";
 import rateLimit from "@fastify/rate-limit";
 import websocket from "@fastify/websocket";
@@ -62,6 +63,7 @@ type UserConnection = {
   echoMessages: boolean;
 };
 
+const frameProcessed = diagnosticsChannel("swarmroom.websocket.frame_processed");
 const hostConnections = new Set<HostConnection>();
 const userConnections = new Set<UserConnection>();
 const pendingHostStatusUpdates = new Set<Promise<unknown>>();
@@ -514,6 +516,7 @@ app.get("/ws", { websocket: true }, (socket: WebSocket, request) => {
   socket.on("close", close);
 
   socket.on("message", (raw) => {
+    let type: string | undefined;
     void (async () => {
       let value: unknown;
       try {
@@ -528,6 +531,7 @@ app.get("/ws", { websocket: true }, (socket: WebSocket, request) => {
         return;
       }
       const frame = parsed.data;
+      type = frame.t;
 
       if (connection && (frame.t === "hello" || frame.t === "host")) {
         socket.close(1008, "Connection is already authenticated");
@@ -827,6 +831,8 @@ app.get("/ws", { websocket: true }, (socket: WebSocket, request) => {
     })().catch((error: unknown) => {
       app.log.error({ error }, "WebSocket frame handling failed");
       socket.close(1011, "Server error");
+    }).finally(() => {
+      if (frameProcessed.hasSubscribers) frameProcessed.publish(type);
     });
   });
 });
