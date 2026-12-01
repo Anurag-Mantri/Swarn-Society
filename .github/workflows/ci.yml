@@ -49,3 +49,7 @@ jobs:
         run: pnpm --filter @swarmroom/server test:integration
       - name: Build
         run: pnpm build
+      - name: Browser chat regression
+        run: |
+          pnpm --filter @swarmroom/web exec playwright install --with-deps chromium
+          pnpm --filter @swarmroom/web test:e2e

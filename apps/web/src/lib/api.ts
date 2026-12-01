@@ -1,0 +1,53 @@
+import { channelKindSchema, type ChannelKind } from '@swarmroom/protocol';
+import { z } from 'zod';
+
+const profile = z.object({ id: z.uuid(), handle: z.string(), avatarUrl: z.string().nullable() });
+const workspace = z.object({ id: z.uuid(), name: z.string(), ownerId: z.uuid() });
+const channel = z.object({ id: z.uuid(), name: z.string(), kind: channelKindSchema, serverId: z.uuid().optional() });
+const message = z.object({
+  id: z.uuid(), channelId: z.uuid(), threadId: z.uuid().nullable(), body: z.string(),
+  authorId: z.string(), authorKind: z.enum(['user', 'agent', 'system']), createdAt: z.iso.datetime(),
+});
+export type Profile = z.infer<typeof profile>;
+export type Workspace = z.infer<typeof workspace>;
+export type Channel = z.infer<typeof channel>;
+export type Message = z.infer<typeof message>;
+
+export class ApiError extends Error {
+  constructor(readonly status: number, message: string) {
+    super(message);
+  }
+}
+
+async function request<T>(schema: z.ZodType<T>, path: string, options?: RequestInit): Promise<T> {
+  const response = await fetch(path, options);
+  if (!response.ok) {
+    const error: unknown = await response.json().catch(() => null);
+    const message = typeof error === 'object' && error !== null && 'error' in error && typeof error.error === 'string'
+      ? error.error
+      : 'The request failed. Try again.';
+    throw new ApiError(response.status, message);
+  }
+  const result = schema.safeParse(await response.json());
+  if (!result.success) throw new ApiError(response.status, 'The server returned an unexpected response. Reload and try again.');
+  return result.data;
+}
+
+function post<T>(schema: z.ZodType<T>, path: string, body?: object): Promise<T> {
+  return request(schema, path, {
+    method: 'POST',
+    ...(body && { headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) })
+  });
+}
+
+export const api = {
+  profile: () => request(profile, '/api/me'),
+  workspaces: () => request(workspace.array(), '/api/servers'),
+  createWorkspace: (name: string) => post(workspace, '/api/servers', { name }),
+  createChannel: (workspaceId: string, name: string, kind: ChannelKind) =>
+    post(channel, `/api/servers/${encodeURIComponent(workspaceId)}/channels`, { name, kind }),
+  messages: (channelId: string, threadId?: string) => request(message.array(),
+    `/api/channels/${encodeURIComponent(channelId)}/messages${threadId ? `?threadId=${encodeURIComponent(threadId)}` : ''}`
+  ),
+  signOut: () => post(z.object({ ok: z.boolean() }), '/auth/logout')
+};
