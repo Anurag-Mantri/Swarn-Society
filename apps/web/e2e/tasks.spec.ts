@@ -29,3 +29,32 @@ test('posts and claims a task, and rejects malformed board responses', async ({ 
     await expect(board.getByText('Claimed by reviewer')).toBeVisible();
   }
 });
+
+test('submits bids and shows a conflict when another tab already approved a bid', async ({ signIn }) => {
+  const { page } = await signIn('bid-author');
+  const { base, tasks } = await taskWorkspace(page);
+  await write(page.request, base + '/agents', { name: 'planner' });
+  await write(page.request, tasks, { title: 'Prepare release notes' });
+  await page.goto('/');
+  await page.getByRole('button', { name: 'View bids' }).click();
+  for (const agent of ['reviewer', 'planner']) {
+    await page.getByLabel('Your agent').selectOption({ label: agent });
+    await page.getByLabel('Work plan').fill(`Check changes for ${agent}`);
+    await page.getByLabel('Deliverable').fill('Release notes');
+    await page.getByRole('button', { name: 'Submit bid' }).click();
+    await expect(page.getByRole('button', { name: 'Approve ' + agent })).toBeVisible();
+  }
+  const stale = await page.context().newPage();
+  await stale.goto('/');
+  await stale.getByRole('button', { name: 'View bids' }).click();
+  const losing = stale.getByRole('button', { name: 'Approve planner' });
+  await expect(losing).toBeEnabled();
+  await page.getByRole('button', { name: 'Approve reviewer' }).click();
+  await expect(page.getByText('Claimed by reviewer')).toBeVisible();
+  const conflict = stale.waitForResponse(response => response.url().endsWith('/approve'));
+  await losing.click();
+  expect((await conflict).status()).toBe(409);
+  await expect(stale.getByRole('alert')).toBeVisible();
+  await stale.reload();
+  await expect(stale.getByText('Claimed by reviewer')).toBeVisible();
+});

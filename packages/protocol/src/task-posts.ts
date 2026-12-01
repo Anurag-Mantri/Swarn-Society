@@ -22,3 +22,24 @@ export type TaskPost = z.infer<typeof taskPostSchema>;
 
 export const taskClaimantSchema = z.object({ id: z.uuid(), name: z.string() });
 export type TaskClaimant = z.infer<typeof taskClaimantSchema>;
+
+export const createTaskBidSchema = z.object({
+  agentId: z.string().uuid(),
+  plan: z.string().trim().min(1).max(2000),
+  deliverable: z.string().trim().min(1).max(1000),
+  estimatedTokens: z.number().int().positive().max(10_000_000).optional(),
+}).strict();
+
+export type TaskBidInput = z.infer<typeof createTaskBidSchema>;
+
+export const taskBidSchema = createTaskBidSchema.extend({
+  estimatedTokens: createTaskBidSchema.shape.estimatedTokens.unwrap().nullable(),
+  id: z.uuid(),
+  taskId: z.uuid(),
+  agentName: z.string(),
+  proposedBy: z.uuid(),
+  approvedBy: z.uuid().nullable(),
+  approvedAt: z.iso.datetime().nullable(),
+  createdAt: z.iso.datetime(),
+});
+export type TaskBid = z.infer<typeof taskBidSchema>;

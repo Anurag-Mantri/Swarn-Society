@@ -1,4 +1,4 @@
-import { taskClaimantSchema, taskPostSchema } from '@swarmroom/protocol';
+import { taskClaimantSchema, taskPostSchema, taskBidSchema, type TaskBidInput } from '@swarmroom/protocol';
 import { workspaceSnapshotSchema, channelKindSchema, type ChannelKind } from '@swarmroom/protocol';
 import { z } from 'zod';
 
@@ -62,5 +62,11 @@ export const api = {
     post(taskPostSchema, `/api/channels/${encodeURIComponent(channelId)}/tasks`, { title, description }),
   claimTask: (channelId: string, taskId: string, agentId: string) =>
     post(taskPostSchema, `/api/channels/${encodeURIComponent(channelId)}/tasks/${encodeURIComponent(taskId)}/claim`, { agentId }),
+  taskBids: (channelId: string, taskId: string) =>
+    request(taskBidSchema.array(), `/api/channels/${encodeURIComponent(channelId)}/tasks/${encodeURIComponent(taskId)}/bids`),
+  placeBid: (channelId: string, taskId: string, bid: TaskBidInput) =>
+    post(taskBidSchema, `/api/channels/${encodeURIComponent(channelId)}/tasks/${encodeURIComponent(taskId)}/bids`, bid),
+  approveBid: (channelId: string, taskId: string, bidId: string) =>
+    post(taskPostSchema, `/api/channels/${encodeURIComponent(channelId)}/tasks/${encodeURIComponent(taskId)}/bids/${encodeURIComponent(bidId)}/approve`),
   signOut: () => post(z.object({ ok: z.boolean() }), '/auth/logout')
 };
