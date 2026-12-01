@@ -789,7 +789,10 @@ integration("Postgres-backed server routes", () => {
     })).statusCode).toBe(200);
   }, 30_000);
 
-  it.each(["shared intent", "shared agent"] as const)("serializes concurrent assignments with a %s", async (boundary) => {
+  it.each([
+    ["shared intent", "bid"], ["shared agent", "bid"],
+    ["shared intent", "claim"], ["shared agent", "claim"],
+  ] as const)("serializes concurrent assignments with a %s through %s", async (boundary, method) => {
     const headers = { cookie: `session=${sessionSecret}` };
     const post = async (url: string, payload: object) => {
       const response = await app.inject({ method: "POST", url, headers, payload });
@@ -813,11 +816,13 @@ integration("Postgres-backed server routes", () => {
 
     // Hold both task rows until PostgreSQL confirms the two HTTP requests overlap.
     const guard = await pool.connect();
-    let approvals;
+    let assignments;
     try {
       await guard.query("BEGIN");
       await guard.query("SELECT id FROM task_posts WHERE id = ANY($1::uuid[]) FOR UPDATE", [attempts.map(a => a.task)]);
-      approvals = Promise.all(attempts.map(a => app.inject({ method: "POST", headers, url: `${a.bids}/${a.bid}/approve` })));
+      assignments = Promise.all(attempts.map(a => method === "bid"
+        ? app.inject({ method: "POST", headers, url: `${a.bids}/${a.bid}/approve` })
+        : app.inject({ method: "POST", headers, url: `${a.list}/${a.task}/claim`, payload: { agentId: a.agent } })));
       await vi.waitFor(async () => {
         const blocked = await pool.query("SELECT count(*) FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock'");
         expect(Number(blocked.rows[0].count)).toBeGreaterThanOrEqual(2);
@@ -826,17 +831,19 @@ integration("Postgres-backed server routes", () => {
       await guard.query("ROLLBACK");
       guard.release();
     }
-    const responses = await approvals;
+    const responses = await assignments;
     expect(responses.map(response => response.statusCode).sort()).toEqual([200, 409]);
     for (const [index, attempt] of attempts.entries()) {
       const won = responses[index]?.statusCode === 200;
+      if (!won) expect(responses[index]?.json().error).toContain(boundary === "shared agent" ? "active task" : "this intent");
+      const approved = won && method === "bid";
       const tasks = (await app.inject({ url: attempt.list, headers })).json<Array<{ id: string }>>();
       expect(tasks.find(task => task.id === attempt.task)).toMatchObject({
         claimedByAgentId: won ? attempt.agent : null, claimedAt: won ? expect.any(String) : null,
       });
       const bids = await app.inject({ url: attempt.bids, headers });
       expect(bids.json()).toEqual([expect.objectContaining({
-        id: attempt.bid, approvedBy: won ? userId : null, approvedAt: won ? expect.any(String) : null,
+        id: attempt.bid, approvedBy: approved ? userId : null, approvedAt: approved ? expect.any(String) : null,
       })]);
     }
   }, 30_000);
