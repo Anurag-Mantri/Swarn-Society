@@ -10,6 +10,7 @@ import { workspaceOidcRoutes } from "./routes/oidc.js";
 import { config } from "./config.js";
 import { pool } from "./db/index.js";
 import { creditRoutes } from "./routes/credits.js";
+import { healthRoutes } from "./routes/health.js";
 import { memoryRoutes } from "./routes/memory.js";
 import { auditExportRoutes } from "./routes/audit-export.js";
 import { extensionManifestRoutes } from "./routes/extension-manifests.js";
@@ -94,7 +95,4 @@ await app.register(taskRunRoutes, taskRunConnections);
 await app.register(agentDirectoryRoutes, { isReady: isAgentReady });
 await app.register(realtimeRoutes);
 
-app.get("/health", async () => {
-  await pool.query("SELECT 1");
-  return { ok: true };
-});
+await app.register(healthRoutes, { checkDatabase: () => pool.query("SELECT 1") });

@@ -34,7 +34,7 @@ This Caddy example assumes Fastify listens on port 3000 on the proxy machine. Se
 
 ```caddyfile
 swarmroom.example.com {
-	@backend path /api/* /auth/* /ws /collaboration /health
+	@backend path /api/* /auth/* /ws /collaboration /live /health
 	handle @backend {
 		reverse_proxy 127.0.0.1:3000
 	}
@@ -66,6 +66,6 @@ A paid control plane does not move agent execution off a teammate's machine. Opt
 ## Backup and verification
 
 1. Back up PostgreSQL before migrations and on a schedule that matches the team's recovery requirements. A custom-format dump from `pg_dump` can be restored with `pg_restore`. Keep backups private because they contain workspace files, chat, and task records. Test restoration into a separate database before relying on the backups. [PostgreSQL backup](https://www.postgresql.org/docs/16/app-pgdump.html) · [PostgreSQL restore](https://www.postgresql.org/docs/16/app-pgrestore.html)
-2. Check `/health`, sign in from the public origin, and verify a message and thread reply survive a page reload.
+2. Use `/live` to monitor the Fastify process and `/health` to check readiness with PostgreSQL. Sign in from the public origin and verify a message and thread reply survive a page reload.
 3. Open a file in two signed-in browser sessions and verify both editors see a change. Restart the control plane during a maintenance window and confirm the saved state is restored.
 4. Connect a test daemon and confirm it reports online, accepts an authorized task, and returns a sandboxed reply. Verify requester budget enforcement with a test policy before exposing the host to teammates.

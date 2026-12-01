@@ -8,6 +8,9 @@ const text = (max: number) => z.string().trim().min(1).max(max);
 const threadId = z.string().uuid().optional();
 export const threadedHostProtocolVersion = 2;
 
+export const healthResponseSchema = z.object({ ok: z.boolean() }).strict();
+export type HealthResponse = z.infer<typeof healthResponseSchema>;
+
 export const channelKindSchema = z.enum(["text", "voice", "task"]);
 export type ChannelKind = z.infer<typeof channelKindSchema>;
 

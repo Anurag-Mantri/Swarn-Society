@@ -106,6 +106,15 @@ integration("Postgres-backed server routes", () => {
     vi.unstubAllGlobals();
   });
 
+  it("reports liveness and readiness with the PostgreSQL-backed control plane", async () => {
+    const liveness = await inject({ url: "/live" });
+    const readiness = await inject({ url: "/health" });
+    expect(liveness.statusCode).toBe(200);
+    expect(readiness.statusCode).toBe(200);
+    expect(liveness.json()).toEqual({ ok: true });
+    expect(readiness.json()).toEqual({ ok: true });
+  });
+
   it("validates OAuth state, verifies the GitHub profile and creates a hashed session", async () => {
     const start = await inject({ method: "GET", url: "/auth/github" });
     expect(start.statusCode).toBe(302);

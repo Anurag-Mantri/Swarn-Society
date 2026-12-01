@@ -4,6 +4,9 @@ JSON over WebSocket at `/ws`. Every message has a `t` field naming its type. All
 
 Connection roles are decided by the first message: `hello` makes a **user** connection, `host` makes a **host** connection.
 
+## Control-plane health probes
+
+`GET /live` returns HTTP 200 with `{ok: true}` after Fastify starts serving requests. `GET /health` also checks the current PostgreSQL connection. It returns HTTP 200 with `{ok: true}` on success or HTTP 503 with `{ok: false}` if the query fails or takes more than two seconds. Neither route requires a session.
 
 ## Workspace access settings
 
