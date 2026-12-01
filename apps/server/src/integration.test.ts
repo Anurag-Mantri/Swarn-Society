@@ -788,8 +788,9 @@ integration("Postgres-backed server routes", () => {
 
   it.each(["shared intent", "shared agent"] as const)("serializes concurrent assignments with a %s", async (boundary) => {
     const headers = { cookie: `session=${sessionSecret}` };
+    const remoteAddress = boundary === "shared intent" ? "127.0.0.2" : "127.0.0.3";
     const post = async (url: string, payload: object) => {
-      const response = await app.inject({ method: "POST", url, headers, payload });
+      const response = await app.inject({ remoteAddress, method: "POST", url, headers, payload });
       expect(response.statusCode).toBe(201);
       return response.json<{ id: string }>().id;
     };
@@ -814,7 +815,7 @@ integration("Postgres-backed server routes", () => {
     try {
       await guard.query("BEGIN");
       await guard.query("SELECT id FROM task_posts WHERE id = ANY($1::uuid[]) FOR UPDATE", [attempts.map(a => a.task)]);
-      approvals = Promise.all(attempts.map(a => app.inject({ method: "POST", headers, url: `${a.bids}/${a.bid}/approve` })));
+      approvals = Promise.all(attempts.map(a => app.inject({ remoteAddress, method: "POST", headers, url: `${a.bids}/${a.bid}/approve` })));
       await vi.waitFor(async () => {
         const blocked = await pool.query("SELECT count(*) FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock'");
         expect(Number(blocked.rows[0].count)).toBeGreaterThanOrEqual(2);
@@ -827,11 +828,11 @@ integration("Postgres-backed server routes", () => {
     expect(responses.map(response => response.statusCode).sort()).toEqual([200, 409]);
     for (const [index, attempt] of attempts.entries()) {
       const won = responses[index]?.statusCode === 200;
-      const tasks = (await app.inject({ url: attempt.list, headers })).json<Array<{ id: string }>>();
+      const tasks = (await app.inject({ remoteAddress, url: attempt.list, headers })).json<Array<{ id: string }>>();
       expect(tasks.find(task => task.id === attempt.task)).toMatchObject({
         claimedByAgentId: won ? attempt.agent : null, claimedAt: won ? expect.any(String) : null,
       });
-      const bids = await app.inject({ url: attempt.bids, headers });
+      const bids = await app.inject({ remoteAddress, url: attempt.bids, headers });
       expect(bids.json()).toEqual([expect.objectContaining({
         id: attempt.bid, approvedBy: won ? userId : null, approvedAt: won ? expect.any(String) : null,
       })]);
