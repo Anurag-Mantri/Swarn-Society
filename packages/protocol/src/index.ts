@@ -132,3 +132,4 @@ export const workspacePathSchema = z.string().trim().min(1).max(240).refine((pat
 }, "Use a repository-relative path with letters, numbers, dots, underscores, or hyphens.");
 
 export const createWorkspaceFileSchema = z.object({ path: workspacePathSchema }).strict();
+export * from "./channel-restrictions.js";
