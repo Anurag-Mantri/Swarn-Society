@@ -1,4 +1,4 @@
-import { and, eq, sql } from "drizzle-orm";
+import { and, eq, ne, sql } from "drizzle-orm";
 import { db } from "./db/index.js";
 import { channelRoleRestrictions, channels, memberRoles, members, roles, servers } from "./db/schema.js";
 import { allPermissions, includesPermission, permissions } from "./permissions.js";
@@ -28,6 +28,7 @@ async function effectivePermissions(
       eq(memberRoles.serverId, serverId),
       eq(memberRoles.userId, userId),
       eq(roles.serverId, serverId),
+      ne(roles.name, "Owner"),
     ));
   const grants = assignments.reduce((combined, assignment) => combined | assignment.granted, 0);
   const denials = assignments.reduce((combined, assignment) => combined | (assignment.denied ?? 0), 0);

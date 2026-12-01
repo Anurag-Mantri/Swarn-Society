@@ -297,3 +297,10 @@ Date: 2026-11-30
 Context: Assignment records need a way to invoke the approved agent and capture its result for review.
 Decision: Let the task author or assigned agent owner explicitly start a bounded sandbox run on an eligible opted-in host. Persist one active attempt per task with an idempotent request ID. Let those users stop the attempt through the task board.
 Consequences: A run can fail, succeed, or be stopped independently of the task. The human completion step owns the final task status and result.
+
+### D-045: Role delegation stays within the caller's permissions
+Status: Accepted
+Date: 2026-11-30
+Context: Workspaces can delegate member and role administration while keeping other capabilities restricted.
+Decision: Require the caller to hold all permission bits in any role they create or grant, including an implicit default Member grant. Reserve the Owner role for the workspace owner and derive ownership from the workspace record.
+Consequences: Delegated administrators can grant roles within their scope. Existing grants of the reserved role confer permissions only on the recorded owner.
