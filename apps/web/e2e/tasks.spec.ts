@@ -17,6 +17,7 @@ test('posts and claims a task, and rejects malformed board responses', async ({ 
   await board.getByLabel('Task title').fill('Review the release');
   await board.getByRole('button', { name: 'Post task' }).click();
   await board.getByRole('button', { name: 'Claim task' }).click();
+  await expect(board.getByText('Claimed by reviewer')).toBeVisible();
   await page.reload();
   await expect(board.getByText('Claimed by reviewer')).toBeVisible();
   for (const path of [tasks, tasks + '/claimants']) {
