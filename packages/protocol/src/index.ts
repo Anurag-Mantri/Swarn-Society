@@ -144,3 +144,4 @@ export { createWorkspaceFileSchema, workspacePathSchema } from "./workspace-path
 export { maximumSnapshotBytes, maximumSnapshotFiles, workspaceSnapshotBranch, workspaceSnapshotSchema } from "./workspace-snapshot.js";
 export type { WorkspaceSnapshot } from "./workspace-snapshot.js";
 export * from "./channel-restrictions.js";
+export * from "./task-posts.js";

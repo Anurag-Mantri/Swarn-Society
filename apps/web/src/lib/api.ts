@@ -1,3 +1,4 @@
+import { taskClaimantSchema, taskPostSchema } from '@swarmroom/protocol';
 import { workspaceSnapshotSchema, channelKindSchema, type ChannelKind } from '@swarmroom/protocol';
 import { z } from 'zod';
 
@@ -55,5 +56,11 @@ export const api = {
   createFile: (workspaceId: string, path: string) =>
     post(workspaceFile, `/api/servers/${encodeURIComponent(workspaceId)}/files`, { path }),
   snapshot: (workspaceId: string) => request(workspaceSnapshotSchema, `/api/servers/${encodeURIComponent(workspaceId)}/files/snapshot`),
+  tasks: (channelId: string) => request(taskPostSchema.array(), `/api/channels/${encodeURIComponent(channelId)}/tasks`),
+  taskClaimants: (channelId: string) => request(taskClaimantSchema.array(), `/api/channels/${encodeURIComponent(channelId)}/tasks/claimants`),
+  createTask: (channelId: string, title: string, description: string) =>
+    post(taskPostSchema, `/api/channels/${encodeURIComponent(channelId)}/tasks`, { title, description }),
+  claimTask: (channelId: string, taskId: string, agentId: string) =>
+    post(taskPostSchema, `/api/channels/${encodeURIComponent(channelId)}/tasks/${encodeURIComponent(taskId)}/claim`, { agentId }),
   signOut: () => post(z.object({ ok: z.boolean() }), '/auth/logout')
 };
