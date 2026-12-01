@@ -10,6 +10,8 @@ import { db, pool } from "./db/index.js";
 import { agentHosts, agentUsage, agents, channels, hosts, members, messages, sessions, users } from "./db/schema.js";
 import { hashSecret } from "./security.js";
 
+// The integration suite drives every scenario against one in-process API.
+vi.hoisted(() => vi.stubEnv("HTTP_RATE_LIMIT_PER_MINUTE", "1000"));
 const databaseUrl = process.env.TEST_DATABASE_URL;
 const integration = describe.skipIf(!databaseUrl);
 
@@ -84,6 +86,7 @@ integration("Postgres-backed server routes", () => {
     await app.close();
     await flushHostStatusUpdates();
     await pool.end();
+    vi.unstubAllEnvs();
   });
 
   afterEach(() => {
@@ -749,6 +752,100 @@ integration("Postgres-backed server routes", () => {
     expect((await app.inject({
       method: "POST", url: `${url}/${task.id}/claim`, headers, payload: { agentId: winner?.claimedByAgentId },
     })).statusCode).toBe(200);
+    const losingAgentId = selectedAgents.find(({ id }) => id !== winner?.claimedByAgentId)?.id;
+    const duplicate = await app.inject({
+      method: "POST", url, headers, payload: { title: "  REVIEW   THE docs  " },
+    });
+    expect(duplicate.statusCode).toBe(201);
+    expect(duplicate.json()).toMatchObject({ intent: "review the docs" });
+    const duplicateClaim = await app.inject({
+      method: "POST", url: `${url}/${duplicate.json<{ id: string }>().id}/claim`, headers,
+      payload: { agentId: losingAgentId },
+    });
+    expect(duplicateClaim.statusCode).toBe(409);
+    expect(duplicateClaim.json()).toMatchObject({ error: expect.stringContaining("already working on this intent") });
+
+    const otherChannel = await app.inject({
+      method: "POST", url: `/api/servers/${serverId}/channels`, headers,
+      payload: { name: "further-work", kind: "task" },
+    });
+    expect(otherChannel.statusCode).toBe(201);
+    const otherUrl = `/api/channels/${otherChannel.json<{ id: string }>().id}/tasks`;
+    const other = await app.inject({
+      method: "POST", url: otherUrl, headers, payload: { title: "Cross-check the implementation", intent: "Regression checks" },
+    });
+    expect(other.statusCode).toBe(201);
+    const otherClaimUrl = `${otherUrl}/${other.json<{ id: string }>().id}/claim`;
+    const busyClaim = await app.inject({
+      method: "POST", url: otherClaimUrl, headers, payload: { agentId: winner?.claimedByAgentId },
+    });
+    expect(busyClaim.statusCode).toBe(409);
+    expect(busyClaim.json()).toMatchObject({ error: expect.stringContaining("active task") });
+    expect((await app.inject({
+      method: "POST", url: `${url}/${task.id}/resolve`, headers, payload: { resolution: "done" },
+    })).statusCode).toBe(200);
+    expect((await app.inject({
+      method: "POST", url: otherClaimUrl, headers, payload: { agentId: winner?.claimedByAgentId },
+    })).statusCode).toBe(200);
+  }, 30_000);
+
+  it.each([
+    ["shared intent", "bid"], ["shared agent", "bid"],
+    ["shared intent", "claim"], ["shared agent", "claim"],
+  ] as const)("serializes concurrent assignments with a %s through %s", async (boundary, method) => {
+    const headers = { cookie: `session=${sessionSecret}` };
+    const post = async (url: string, payload: object) => {
+      const response = await app.inject({ method: "POST", url, headers, payload });
+      expect(response.statusCode).toBe(201);
+      return response.json<{ id: string }>().id;
+    };
+    const workspace = await post("/api/servers", { name: boundary });
+    const base = `/api/servers/${workspace}`;
+    const channel = await post(base + "/channels", { name: "queue", kind: "task" });
+    const agent = await post(base + "/agents", { name: "reviewer" });
+    const secondChannel = boundary === "shared agent" ? await post(base + "/channels", { name: "other", kind: "task" }) : channel;
+    const secondAgent = boundary === "shared intent" ? await post(base + "/agents", { name: "writer" }) : agent;
+    const attempts = [];
+    for (const [index, target] of [{ channel, agent }, { channel: secondChannel, agent: secondAgent }].entries()) {
+      const list = `/api/channels/${target.channel}/tasks`;
+      const task = await post(list, { title: "Review " + index, intent: index ? "release   REVIEW" : "Release review" });
+      const bids = `${list}/${task}/bids`;
+      const bid = await post(bids, { agentId: target.agent, plan: "Review changes", deliverable: "Report" });
+      attempts.push({ list, task, bid, bids, agent: target.agent });
+    }
+
+    // Hold both task rows until PostgreSQL confirms the two HTTP requests overlap.
+    const guard = await pool.connect();
+    let assignments;
+    try {
+      await guard.query("BEGIN");
+      await guard.query("SELECT id FROM task_posts WHERE id = ANY($1::uuid[]) FOR UPDATE", [attempts.map(a => a.task)]);
+      assignments = Promise.all(attempts.map(a => method === "bid"
+        ? app.inject({ method: "POST", headers, url: `${a.bids}/${a.bid}/approve` })
+        : app.inject({ method: "POST", headers, url: `${a.list}/${a.task}/claim`, payload: { agentId: a.agent } })));
+      await vi.waitFor(async () => {
+        const blocked = await pool.query("SELECT count(*) FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock'");
+        expect(Number(blocked.rows[0].count)).toBeGreaterThanOrEqual(2);
+      }, { timeout: 5000 });
+    } finally {
+      await guard.query("ROLLBACK");
+      guard.release();
+    }
+    const responses = await assignments;
+    expect(responses.map(response => response.statusCode).sort()).toEqual([200, 409]);
+    for (const [index, attempt] of attempts.entries()) {
+      const won = responses[index]?.statusCode === 200;
+      if (!won) expect(responses[index]?.json().error).toContain(boundary === "shared agent" ? "active task" : "this intent");
+      const approved = won && method === "bid";
+      const tasks = (await app.inject({ url: attempt.list, headers })).json<Array<{ id: string }>>();
+      expect(tasks.find(task => task.id === attempt.task)).toMatchObject({
+        claimedByAgentId: won ? attempt.agent : null, claimedAt: won ? expect.any(String) : null,
+      });
+      const bids = await app.inject({ url: attempt.bids, headers });
+      expect(bids.json()).toEqual([expect.objectContaining({
+        id: attempt.bid, approvedBy: approved ? userId : null, approvedAt: approved ? expect.any(String) : null,
+      })]);
+    }
   }, 30_000);
 
   it("requires the task author to approve a teammate's proposed contract", async () => {

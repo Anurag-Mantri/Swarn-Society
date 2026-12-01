@@ -3,6 +3,7 @@ import { z } from "zod";
 export const createTaskPostSchema = z.object({
   title: z.string().trim().min(1).max(160),
   description: z.string().trim().max(4000).default(""),
+  intent: z.string().trim().min(1).max(160).optional(),
 }).strict();
 
 export const claimTaskPostSchema = z.object({ agentId: z.string().uuid() }).strict();
@@ -21,6 +22,7 @@ export const taskPostSchema = z.object({
   createdBy: z.uuid(),
   title: z.string(),
   description: z.string(),
+  intent: z.string().min(1),
   createdAt: z.iso.datetime(),
   claimedAt: z.iso.datetime().nullable(),
   claimedByAgentId: z.uuid().nullable(),
