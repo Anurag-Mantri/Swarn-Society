@@ -45,7 +45,7 @@ export const app = Fastify({
 
 await app.register(cookie);
 await app.register(rateLimit, {
-  max: 100,
+  max: config.httpRateLimit,
   timeWindow: "1 minute",
 });
 await app.register(websocket, {
