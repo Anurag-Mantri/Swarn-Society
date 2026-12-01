@@ -4,6 +4,8 @@ import { z } from 'zod';
 const profile = z.object({ id: z.uuid(), handle: z.string(), avatarUrl: z.string().nullable() });
 const workspace = z.object({ id: z.uuid(), name: z.string(), ownerId: z.uuid() });
 const channel = z.object({ id: z.uuid(), name: z.string(), kind: channelKindSchema, serverId: z.uuid().optional() });
+const workspaceFile = z.object({ id: z.uuid(), path: z.string() });
+export type WorkspaceFile = z.infer<typeof workspaceFile>;
 const message = z.object({
   id: z.uuid(), channelId: z.uuid(), threadId: z.uuid().nullable(), body: z.string(),
   authorId: z.string(), authorKind: z.enum(['user', 'agent', 'system']), createdAt: z.iso.datetime(),
@@ -49,5 +51,8 @@ export const api = {
   messages: (channelId: string, threadId?: string) => request(message.array(),
     `/api/channels/${encodeURIComponent(channelId)}/messages${threadId ? `?threadId=${encodeURIComponent(threadId)}` : ''}`
   ),
+  files: (workspaceId: string) => request(workspaceFile.array(), `/api/servers/${encodeURIComponent(workspaceId)}/files`),
+  createFile: (workspaceId: string, path: string) =>
+    post(workspaceFile, `/api/servers/${encodeURIComponent(workspaceId)}/files`, { path }),
   signOut: () => post(z.object({ ok: z.boolean() }), '/auth/logout')
 };
