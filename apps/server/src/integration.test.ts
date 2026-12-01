@@ -1,3 +1,4 @@
+import { channel as diagnosticsChannel } from "node:diagnostics_channel";
 import { randomBytes } from "node:crypto";
 import WebSocket, { type RawData } from "ws";
 import { migrate } from "drizzle-orm/node-postgres/migrator";
@@ -223,6 +224,53 @@ integration("Postgres-backed server routes", () => {
     });
     expect(outsiderChannel.statusCode).toBe(403);
 
+    const readerRoleResponse = await app.inject({
+      method: "POST",
+      url: `/api/servers/${server.id}/roles`,
+      headers: { cookie },
+      payload: { name: "Participant", permissions: 7 },
+    });
+    expect(readerRoleResponse.statusCode).toBe(201);
+    const readerRole = readerRoleResponse.json<{ id: string }>();
+    const addReader = await app.inject({
+      method: "POST",
+      url: `/api/servers/${server.id}/members`,
+      headers: { cookie },
+      payload: { userId: outsider.id, roleId: readerRole.id },
+    });
+    expect(addReader.statusCode).toBe(201);
+    const outsiderHeaders = { cookie: `session=${outsiderSecret}` };
+    const historyUrl = `/api/channels/${channel.id}/messages`;
+    const restrictionsUrl = `/api/channels/${channel.id}/role-restrictions`;
+    const restrictionUrl = `${restrictionsUrl}/${role.id}`;
+    expect((await app.inject({ url: historyUrl, headers: outsiderHeaders })).statusCode).toBe(200);
+    expect((await app.inject({
+      method: "PUT", url: restrictionUrl, headers: outsiderHeaders, payload: { denied: 1 },
+    })).statusCode).toBe(403);
+    expect((await app.inject({
+      method: "PUT", url: restrictionUrl, headers: { cookie }, payload: { denied: 8 },
+    })).statusCode).toBe(400);
+    expect((await app.inject({
+      method: "PUT", url: restrictionUrl, headers: { cookie }, payload: { denied: 1 },
+    })).statusCode).toBe(200);
+    const listed = await app.inject({ url: restrictionsUrl, headers: { cookie } });
+    expect(listed.json()).toEqual([{ roleId: role.id, denied: 1 }]);
+    expect((await app.inject({ url: historyUrl, headers: outsiderHeaders })).statusCode).toBe(403);
+    expect((await app.inject({ url: historyUrl, headers: { cookie } })).statusCode).toBe(200);
+    const restrictedSocket = await app.injectWS("/ws");
+    try {
+      const initialized = nextWebSocketFrame(restrictedSocket, "restricted channel listing", (frame) =>
+        typeof frame === "object" && frame !== null && "t" in frame && frame.t === "init");
+      restrictedSocket.send(JSON.stringify({ t: "hello", session: outsiderSecret }));
+      expect(await initialized).toMatchObject({ t: "init", channels: [] });
+    } finally {
+      restrictedSocket.terminate();
+    }
+    expect((await app.inject({
+      method: "PUT", url: restrictionUrl, headers: { cookie }, payload: { denied: 0 },
+    })).statusCode).toBe(200);
+    expect((await app.inject({ url: historyUrl, headers: outsiderHeaders })).statusCode).toBe(200);
+
     const agentResponse = await app.inject({
       method: "POST",
       url: `/api/servers/${server.id}/agents`,
@@ -246,6 +294,86 @@ integration("Postgres-backed server routes", () => {
       payload: { hostId: outsiderHost.id },
     });
     expect(allowHostResponse.statusCode).toBe(201);
+    const otherWorkspace = await app.inject({ method: "POST", url: "/api/servers", headers: { cookie },
+      payload: { name: "Other workspace" } });
+    const otherRole = await app.inject({ method: "POST", headers: { cookie },
+      url: `/api/servers/${otherWorkspace.json().id}/roles`, payload: { name: "Foreign", permissions: 7 } });
+    expect((await app.inject({ method: "PUT", url: `${restrictionsUrl}/${otherRole.json().id}`,
+      headers: { cookie }, payload: { denied: 1 } })).statusCode).toBe(404);
+
+    const ownerSocket = await app.injectWS("/ws");
+    const memberSocket = await app.injectWS("/ws");
+    const hostSocket = await app.injectWS("/ws");
+    const exchange = (socket: WebSocket, send: object, match: Record<string, unknown>) => {
+      const received = nextWebSocketFrame(socket, JSON.stringify(match), (value) =>
+        typeof value === "object" && value !== null &&
+        Object.entries(match).every(([key, expected]) => Reflect.get(value, key) === expected));
+      socket.send(JSON.stringify(send));
+      return received;
+    };
+    const restrict = async (denied: number) => {
+      expect((await app.inject({ method: "PUT", url: restrictionUrl, headers: { cookie }, payload: { denied } })).statusCode).toBe(200);
+    };
+    const tasks: string[] = [];
+    const broadcasts: string[] = [];
+    hostSocket.on("message", (raw: RawData) => {
+      const frame = JSON.parse(raw.toString());
+      if (frame.t === "task") tasks.push(frame.text);
+    });
+    memberSocket.on("message", (raw: RawData) => {
+      const frame = JSON.parse(raw.toString());
+      if (frame.t === "msg") broadcasts.push(frame.text);
+    });
+    try {
+      await exchange(ownerSocket, { t: "hello", session: sessionSecret }, { t: "init" });
+      await exchange(memberSocket, { t: "hello", session: outsiderSecret }, { t: "init" });
+      await exchange(hostSocket, { t: "host", token: outsiderHostResponse.json().token,
+        agents: ["shared-agent"], machine: "outsider host" }, { t: "host.registered" });
+      // Wait for the handler's final permission decision, including routing after broadcast.
+      const send = async (socket: WebSocket, text: string) => {
+        const diagnostics = diagnosticsChannel("swarmroom.websocket.frame_processed");
+        let done!: () => void;
+        const completed = new Promise<void>(resolve => { done = resolve; });
+        const listener = (type: unknown) => { if (type === "msg") done(); };
+        diagnostics.subscribe(listener);
+        try {
+          socket.send(JSON.stringify({ t: "msg", channelId: channel.id, text }));
+          await completed;
+        } finally {
+          diagnostics.unsubscribe(listener);
+        }
+      };
+      await restrict(2);
+      await send(memberSocket, "denied-send");
+      const deniedHistory = await app.inject({ url: historyUrl, headers: outsiderHeaders });
+      expect(deniedHistory.json<Array<{ body: string }>>().map(row => row.body)).not.toContain("denied-send");
+      await restrict(4);
+      await send(memberSocket, "@shared-agent denied-invoke");
+      const allowedHistory = await app.inject({ url: historyUrl, headers: outsiderHeaders });
+      expect(allowedHistory.json<Array<{ body: string }>>().map(row => row.body)).toContain("@shared-agent denied-invoke");
+      expect(tasks).toEqual([]);
+      await restrict(1);
+      await send(ownerSocket, "@shared-agent hidden");
+      expect(broadcasts).not.toContain("@shared-agent hidden");
+      await exchange(hostSocket, { t: "reply", channelId: channel.id, agent: "shared-agent", text: "denied-reply" },
+        { code: "unauthorized_reply" });
+      await exchange(hostSocket, { t: "agent.usage", channelId: channel.id, agent: "shared-agent",
+        requesterId: userId, tokensIn: 1, tokensOut: 1 }, { code: "unauthorized_usage" });
+      await restrict(0);
+      await send(ownerSocket, "@shared-agent visible");
+      await vi.waitFor(() => {
+        expect(tasks).toEqual(["@shared-agent visible"]);
+        expect(broadcasts).toContain("@shared-agent visible");
+      });
+      expect(broadcasts).not.toContain("@shared-agent hidden");
+      const history = await app.inject({ url: historyUrl, headers: outsiderHeaders });
+      expect(history.json<Array<{ body: string }>>().map(row => row.body)).not.toContain("denied-send");
+    } finally {
+      ownerSocket.terminate();
+      memberSocket.terminate();
+      hostSocket.terminate();
+    }
+
     const unauthorizedAllow = await app.inject({
       method: "POST",
       url: `/api/agents/${agent.id}/hosts`,

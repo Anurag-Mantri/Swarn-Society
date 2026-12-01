@@ -118,3 +118,4 @@ export type HostRegistered = z.infer<typeof hostRegisteredSchema>;
 export type ErrorFrame = z.infer<typeof errorSchema>;
 export type HostClientFrame = z.infer<typeof hostClientFrameSchema>;
 export type HostServerFrame = z.infer<typeof hostServerFrameSchema>;
+export * from "./channel-restrictions.js";
