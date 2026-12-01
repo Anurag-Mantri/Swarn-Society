@@ -1,5 +1,5 @@
 import { createChannelSchema, workspaceAccountIdSchema } from "@swarmroom/protocol";
-import { and, eq } from "drizzle-orm";
+import { eq } from "drizzle-orm";
 import type { FastifyPluginAsync } from "fastify";
 import { z } from "zod";
 import { requireUser } from "../auth.js";
