@@ -227,7 +227,7 @@ integration("Postgres-backed server routes", () => {
       method: "POST",
       url: `/api/servers/${server.id}/roles`,
       headers: { cookie },
-      payload: { name: "Reader", permissions: 1 },
+      payload: { name: "Participant", permissions: 7 },
     });
     expect(readerRoleResponse.statusCode).toBe(201);
     const readerRole = readerRoleResponse.json<{ id: string }>();
@@ -293,6 +293,75 @@ integration("Postgres-backed server routes", () => {
       payload: { hostId: outsiderHost.id },
     });
     expect(allowHostResponse.statusCode).toBe(201);
+    const otherWorkspace = await app.inject({ method: "POST", url: "/api/servers", headers: { cookie },
+      payload: { name: "Other workspace" } });
+    const otherRole = await app.inject({ method: "POST", headers: { cookie },
+      url: `/api/servers/${otherWorkspace.json().id}/roles`, payload: { name: "Foreign", permissions: 7 } });
+    expect((await app.inject({ method: "PUT", url: `${restrictionsUrl}/${otherRole.json().id}`,
+      headers: { cookie }, payload: { denied: 1 } })).statusCode).toBe(404);
+
+    const ownerSocket = await app.injectWS("/ws");
+    const memberSocket = await app.injectWS("/ws");
+    const hostSocket = await app.injectWS("/ws");
+    const exchange = (socket: WebSocket, send: object, match: Record<string, unknown>) => {
+      const received = nextWebSocketFrame(socket, JSON.stringify(match), (value) =>
+        typeof value === "object" && value !== null &&
+        Object.entries(match).every(([key, expected]) => Reflect.get(value, key) === expected));
+      socket.send(JSON.stringify(send));
+      return received;
+    };
+    const restrict = async (denied: number) => {
+      expect((await app.inject({ method: "PUT", url: restrictionUrl, headers: { cookie }, payload: { denied } })).statusCode).toBe(200);
+    };
+    const tasks: string[] = [];
+    const broadcasts: string[] = [];
+    hostSocket.on("message", (raw: RawData) => {
+      const frame = JSON.parse(raw.toString());
+      if (frame.t === "task") tasks.push(frame.text);
+    });
+    memberSocket.on("message", (raw: RawData) => {
+      const frame = JSON.parse(raw.toString());
+      if (frame.t === "msg") broadcasts.push(frame.text);
+    });
+    try {
+      await exchange(ownerSocket, { t: "hello", session: sessionSecret }, { t: "init" });
+      await exchange(memberSocket, { t: "hello", session: outsiderSecret }, { t: "init" });
+      await exchange(hostSocket, { t: "host", token: outsiderHostResponse.json().token,
+        agents: ["shared-agent"], machine: "outsider host" }, { t: "host.registered" });
+      const send = (socket: WebSocket, text: string) => socket.send(JSON.stringify({ t: "msg", channelId: channel.id, text }));
+      await restrict(2);
+      send(memberSocket, "denied-send");
+      await vi.waitFor(async () => {
+        // Use a positive control while the restriction is active.
+        const response = await app.inject({ url: historyUrl, headers: outsiderHeaders });
+        expect(response.statusCode).toBe(200);
+      });
+      await restrict(4);
+      const announced = nextWebSocketFrame(ownerSocket, "allowed send", (value) =>
+        typeof value === "object" && value !== null && "text" in value && value.text === "@shared-agent denied-invoke");
+      send(memberSocket, "@shared-agent denied-invoke");
+      await announced;
+      await restrict(1);
+      send(ownerSocket, "@shared-agent hidden");
+      await exchange(hostSocket, { t: "reply", channelId: channel.id, agent: "shared-agent", text: "denied-reply" },
+        { code: "unauthorized_reply" });
+      await exchange(hostSocket, { t: "agent.usage", channelId: channel.id, agent: "shared-agent",
+        requesterId: userId, tokensIn: 1, tokensOut: 1 }, { code: "unauthorized_usage" });
+      await restrict(0);
+      send(ownerSocket, "@shared-agent visible");
+      await vi.waitFor(() => {
+        expect(tasks).toEqual(["@shared-agent visible"]);
+        expect(broadcasts).toContain("@shared-agent visible");
+      });
+      expect(broadcasts).not.toContain("@shared-agent hidden");
+      const history = await app.inject({ url: historyUrl, headers: outsiderHeaders });
+      expect(history.json<Array<{ body: string }>>().map(row => row.body)).not.toContain("denied-send");
+    } finally {
+      ownerSocket.terminate();
+      memberSocket.terminate();
+      hostSocket.terminate();
+    }
+
     const unauthorizedAllow = await app.inject({
       method: "POST",
       url: `/api/agents/${agent.id}/hosts`,
