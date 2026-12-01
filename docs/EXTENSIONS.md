@@ -48,6 +48,10 @@ No direct control of applications that provide no safe local API or documented f
 Test each adapter for permission denial, snapshot corruption, offline hosts and app process termination.
 Adapters need explicit tests before a manifest is enabled for a server.
 
+## Workspace extension registry
+
+Open **Extensions** to inspect registered manifest versions and copy the manifest ID for host setup. Workspace members with agent management permission can open **Register a manifest**, select a JSON file, and review the requested capabilities and resource types before choosing **Register version**.
+
 ## Registration and approval API
 
 - `GET /api/servers/:serverId/extensions` lists registered versions for workspace members with read access.

@@ -190,6 +190,10 @@ An issuer-enabled host sets `voice: true` in its registration frame. The server 
 Task routing requires an authorized agent-host assignment, a live token-bound connection whose current registration lists that agent, and channel access for the host owner. The control plane sends each distinct agent mention to one eligible host, in configured priority order. Subsequent requests can go to a fallback host after disconnect or heartbeat expiry. Reports and replies use the same registration consent. Heartbeats and disconnect updates apply to the current authenticated connection ID.
 
 
+## Extension registry
+
+`GET /api/servers/:serverId/extensions` returns records containing `id, serverId, registeredBy, slug, version, manifest, createdAt` to workspace members with read access. `POST` on the same path accepts a manifest and returns the immutable registered version. Registration requires agent management permission. Duplicate versions return HTTP 409.
+
 ## Host-owned adapter sessions
 
 | Frame | Fields |

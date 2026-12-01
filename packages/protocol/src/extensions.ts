@@ -10,10 +10,13 @@ const resourceType = z.object({
   extensions: z.array(z.string().regex(/^\.[a-z0-9]{1,12}$/)).min(1).max(12),
 }).strict();
 
+const extensionSlug = z.string().regex(/^[a-z][a-z0-9-]{0,79}$/);
+const manifestVersion = z.string().regex(/^\d{1,6}\.\d{1,6}\.\d{1,6}$/);
+
 export const extensionManifestSchema = z.object({
-  slug: z.string().regex(/^[a-z][a-z0-9-]{0,79}$/),
+  slug: extensionSlug,
   name: z.string().trim().min(1).max(120),
-  version: z.string().regex(/^\d{1,6}\.\d{1,6}\.\d{1,6}$/),
+  version: manifestVersion,
   protocolVersion: z.literal(1),
   operatingSystems: z.array(z.enum(["linux", "darwin", "win32"])).min(1).max(3)
     .refine((values) => new Set(values).size === values.length, "List each operating system once."),
@@ -29,3 +32,15 @@ export const extensionManifestSchema = z.object({
 
 export const extensionApprovalSchema = z.object({ capabilities }).strict();
 export type ExtensionManifest = z.infer<typeof extensionManifestSchema>;
+
+export const extensionManifestRecordSchema = z.object({
+  id: z.string().uuid(),
+  serverId: z.string().uuid(),
+  registeredBy: z.string().uuid(),
+  slug: extensionSlug,
+  version: manifestVersion,
+  manifest: extensionManifestSchema,
+  createdAt: z.string().datetime(),
+});
+
+export type ExtensionManifestRecord = z.infer<typeof extensionManifestRecordSchema>;

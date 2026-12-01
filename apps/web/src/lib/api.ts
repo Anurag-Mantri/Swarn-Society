@@ -1,6 +1,6 @@
-import { auditPageSchema, creditAccountPageSchema, creditLedgerSchema } from '@swarmroom/protocol';
+import { auditPageSchema, creditAccountPageSchema, creditLedgerSchema, extensionManifestRecordSchema } from '@swarmroom/protocol';
 import type {
-  CreditAccount, CreditEntryInput, AgentReputation, ChannelKind, ChannelUnread, GitHubCommitReceipt, KnowledgeExtractionInput,
+  CreditAccount, CreditEntryInput, ExtensionManifest, AgentReputation, ChannelKind, ChannelUnread, GitHubCommitReceipt, KnowledgeExtractionInput,
   KnowledgeOverview, KnowledgeProposalFile, KnowledgeReview, KnowledgeReviewCandidate, MemoryNote,
   MemoryScope, TaskBid, TaskBidInput, TaskBidCandidate, TaskClaimant, TaskCoordinationMetrics,
   TaskPost, TaskReputationInput, TaskReputationReview, TaskResolution, TaskRun, VoiceJoin,
@@ -79,6 +79,20 @@ export const api = {
       throw new Error('The server returned an invalid credit ledger.');
     }
     return ledger.data;
+  },
+  extensions: async (workspaceId: string, signal: AbortSignal) => {
+    const data = await request<unknown>(`/api/servers/${encodeURIComponent(workspaceId)}/extensions`, { signal });
+    const manifests = extensionManifestRecordSchema.array().safeParse(data);
+    if (!manifests.success || manifests.data.some((record) => record.serverId !== workspaceId)) {
+      throw new Error('The server returned an invalid extension registry.');
+    }
+    return manifests.data;
+  },
+  registerExtension: async (workspaceId: string, manifest: ExtensionManifest) => {
+    const data = await post<unknown>(`/api/servers/${encodeURIComponent(workspaceId)}/extensions`, manifest);
+    const record = extensionManifestRecordSchema.safeParse(data);
+    if (!record.success || record.data.serverId !== workspaceId) throw new Error('The server returned an invalid manifest record.');
+    return record.data;
   },
   workspaceRoles: (workspaceId: string) =>
     request<WorkspaceRole[]>(`/api/servers/${encodeURIComponent(workspaceId)}/roles`),
