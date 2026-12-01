@@ -2,13 +2,13 @@ import { channel as diagnosticsChannel } from "node:diagnostics_channel";
 import cookie from "@fastify/cookie";
 import rateLimit from "@fastify/rate-limit";
 import websocket from "@fastify/websocket";
-import { createChannelSchema, inboundFrameSchema } from "@swarmroom/protocol";
-import { eq, and, desc, lt, ne } from "drizzle-orm";
+import { createChannelSchema, inboundFrameSchema, threadedHostProtocolVersion } from "@swarmroom/protocol";
+import { eq, and, lt, ne } from "drizzle-orm";
 import Fastify from "fastify";
 import type { WebSocket } from "ws";
 import { z } from "zod";
 import { alias } from "drizzle-orm/pg-core";
-import { requireUser, getSessionUser } from "./auth.js";
+import { requireUser, getUserBySessionSecret } from "./auth.js";
 import { config } from "./config.js";
 import { db, pool } from "./db/index.js";
 import {
@@ -27,7 +27,12 @@ import {
 } from "./db/schema.js";
 import { allPermissions, defaultMemberPermissions, permissions } from "./permissions.js";
 import { hasChannelPermission, hasServerPermission } from "./channel-access.js";
+import { threadRootExists } from "./message-threads.js";
+import { messageHistoryRoutes } from "./routes/message-history.js";
 import { channelRestrictionRoutes } from "./routes/channel-restrictions.js";
+import { workspaceCollaborationRoutes } from "./routes/workspace-collaboration.js";
+import { workspaceFileRoutes } from "./routes/workspace-files.js";
+import { workspaceDirectoryRoutes } from "./routes/workspace-directory.js";
 import { createSecret, hashSecret } from "./security.js";
 
 export const app = Fastify({
@@ -41,19 +46,25 @@ await app.register(rateLimit, {
   timeWindow: "1 minute",
 });
 await app.register(websocket, {
-  options: { maxPayload: 16 * 1024 },
+  options: { maxPayload: 256 * 1024 },
 });
 await app.register(channelRestrictionRoutes);
+await app.register(messageHistoryRoutes);
+await app.register(workspaceDirectoryRoutes);
+await app.register(workspaceFileRoutes);
+await app.register(workspaceCollaborationRoutes);
 
 type HostConnection = {
   socket: WebSocket;
   hostId: string;
   tokenHash: string;
+  supportsThreads: boolean;
 };
 
 type UserConnection = {
   socket: WebSocket;
   userId: string;
+  echoMessages: boolean;
 };
 
 const frameProcessed = diagnosticsChannel("swarmroom.websocket.frame_processed");
@@ -125,7 +136,7 @@ async function broadcastChannel(channelId: string, payload: unknown, excludedUse
   const encoded = JSON.stringify(payload);
   for (const recipient of userConnections) {
     if (recipient.socket.readyState !== 1) continue;
-    if (recipient.userId === excludedUserId || !memberIds.has(recipient.userId)) continue;
+    if (!memberIds.has(recipient.userId) || (recipient.userId === excludedUserId && !recipient.echoMessages)) continue;
     if (!await hasChannelPermission(channel, recipient.userId, permissions.readMessages)) continue;
     recipient.socket.send(encoded);
   }
@@ -257,13 +268,12 @@ app.get("/api/me", async (request, reply) => {
 app.post("/api/servers", async (request, reply) => {
   const user = await requireUser(request, reply);
   if (!user) return;
-  const body = (request.body ?? {}) as { name?: string };
-  if (!body.name || body.name.trim().length === 0) {
-    return reply.code(400).send({ error: "Server name is required" });
-  }
+  const parsed = z.object({ name: z.string().trim().min(1) }).strict().safeParse(request.body);
+  if (!parsed.success) return reply.code(400).send({ error: "Provide a workspace name." });
+  const name = parsed.data.name;
   const server = await db.transaction(async (transaction) => {
     const inserted = await transaction.insert(servers).values({
-      name: body.name!.trim(),
+      name,
       ownerId: user.id,
     }).returning();
     const created = inserted[0];
@@ -413,22 +423,6 @@ app.post("/api/agents/:agentId/hosts", async (request, reply) => {
   return reply.code(201).send({ agentId: agent.id, hostId: host.id, priority: parsed.data.priority });
 });
 
-app.get("/api/channels/:channelId/messages", async (request, reply) => {
-  const user = await requireUser(request, reply);
-  if (!user) return;
-  const params = request.params as { channelId: string };
-  const channel = await db.select().from(channels).where(eq(channels.id, params.channelId)).limit(1);
-  if (!channel[0]) return reply.code(404).send({ error: "Channel not found" });
-  if (!await hasChannelPermission(channel[0], user.id, permissions.readMessages)) {
-    return reply.code(403).send({ error: "Not allowed to read channel messages" });
-  }
-  const rows = await db.select().from(messages)
-    .where(eq(messages.channelId, params.channelId))
-    .orderBy(desc(messages.createdAt))
-    .limit(100);
-  return reply.send(rows.reverse());
-});
-
 app.post("/api/hosts", async (request, reply) => {
   const user = await requireUser(request, reply);
   if (!user) return;
@@ -528,6 +522,10 @@ app.get("/ws", { websocket: true }, (socket: WebSocket, request) => {
   socket.on("message", (raw) => {
     let type: string | undefined;
     void (async () => {
+      if (Buffer.byteLength(raw.toString()) > 16 * 1024) {
+        socket.close(1009, "Chat frame is too large");
+        return;
+      }
       let value: unknown;
       try {
         value = JSON.parse(raw.toString());
@@ -549,13 +547,19 @@ app.get("/ws", { websocket: true }, (socket: WebSocket, request) => {
       }
 
       if (frame.t === "hello") {
-        const user = await getSessionUser({ cookies: { session: frame.session } } as never);
+        // Cookie-authenticated upgrades must come from the configured public origin.
+        const cookieAuth = frame.session === undefined;
+        if (cookieAuth && request.headers.origin !== new URL(config.githubCallbackUrl).origin) {
+          socket.close(1008, "Invalid origin");
+          return;
+        }
+        const user = await getUserBySessionSecret(frame.session ?? request.cookies.session);
         if (!user) {
           socket.close(1008, "Invalid session");
           return;
         }
         if (socket.readyState !== 1) return;
-        connection = { socket, userId: user.id };
+        connection = { socket, userId: user.id, echoMessages: cookieAuth };
         userConnections.add(connection);
         const channelRows = await db.select({
           id: channels.id, name: channels.name, kind: channels.kind, serverId: channels.serverId,
@@ -565,7 +569,7 @@ app.get("/ws", { websocket: true }, (socket: WebSocket, request) => {
         const readableChannels = [];
         for (const channel of channelRows) {
           if (await hasChannelPermission(channel, user.id, permissions.readMessages)) {
-            readableChannels.push({ id: channel.id, name: channel.name, kind: channel.kind });
+            readableChannels.push({ id: channel.id, name: channel.name, kind: channel.kind, serverId: channel.serverId });
           }
         }
         socket.send(JSON.stringify({
@@ -637,7 +641,10 @@ app.get("/ws", { websocket: true }, (socket: WebSocket, request) => {
           ));
           return;
         }
-        connection = { socket, hostId: host.id, tokenHash: host.tokenHash };
+        connection = {
+          socket, hostId: host.id, tokenHash: host.tokenHash,
+          supportsThreads: (frame.version ?? 1) >= threadedHostProtocolVersion,
+        };
         hostConnections.add(connection);
         socket.send(JSON.stringify({ t: "host.registered", hostId: host.id }));
         return;
@@ -709,18 +716,32 @@ app.get("/ws", { websocket: true }, (socket: WebSocket, request) => {
         const channelRows = await db.select().from(channels).where(eq(channels.id, frame.channelId)).limit(1);
         const channel = channelRows[0];
         if (!channel) return;
-        if (!await hasChannelPermission(channel, connection.userId, permissions.sendMessages)) return;
-        await db.insert(messages).values({
+        if (!await hasChannelPermission(channel, connection.userId, permissions.sendMessages)) {
+          if (connection.echoMessages) {
+            socket.send(JSON.stringify({ t: "error", code: "forbidden", message: "You cannot send messages in this channel." }));
+          }
+          return;
+        }
+        if (frame.threadId && !await threadRootExists(frame.channelId, frame.threadId)) {
+          socket.send(JSON.stringify({ t: "error", code: "invalid_thread", message: "Thread root not found in this channel" }));
+          return;
+        }
+        const [message] = await db.insert(messages).values({
           channelId: frame.channelId,
+          threadId: frame.threadId,
           authorKind: "user",
           authorId: connection.userId,
           body: frame.text,
-        });
-        await broadcastChannel(frame.channelId, {
+        }).returning({ id: messages.id });
+        if (!message) throw new Error("Message insert did not return an ID");
+        const notification = {
           t: "msg",
+          id: message.id,
           channelId: frame.channelId,
+          threadId: frame.threadId,
           text: frame.text,
-        }, connection.userId);
+        };
+        await broadcastChannel(frame.channelId, notification, connection.userId);
 
         if (!await hasChannelPermission(channel, connection.userId, permissions.invokeAgents)) return;
         const mentions = [...frame.text.matchAll(/(?:^|\s)@([a-zA-Z0-9_-]+)/g)]
@@ -741,17 +762,21 @@ app.get("/ws", { websocket: true }, (socket: WebSocket, request) => {
             .orderBy(agentHosts.priority, agentHosts.hostId);
           let route: (typeof routes)[number] | undefined;
           for (const candidate of routes) {
-            if (await hasChannelPermission(channel, candidate.ownerId, permissions.readMessages)) {
+            const connected = [...hostConnections].find((host) => host.hostId === candidate.hostId
+              && host.socket.readyState === 1 && (!frame.threadId || host.supportsThreads));
+            if (connected && await hasChannelPermission(channel, candidate.ownerId, permissions.readMessages)) {
               route = candidate;
               break;
             }
           }
           if (!route) continue;
           for (const hostConnection of hostConnections) {
-            if (hostConnection.hostId !== route.hostId || hostConnection.socket.readyState !== 1) continue;
+            if (hostConnection.hostId !== route.hostId || hostConnection.socket.readyState !== 1 ||
+                (frame.threadId && !hostConnection.supportsThreads)) continue;
             hostConnection.socket.send(JSON.stringify({
               t: "task",
               channelId: frame.channelId,
+              threadId: frame.threadId,
               from: connection.userId,
               agent: agentName,
               text: frame.text,
@@ -787,16 +812,24 @@ app.get("/ws", { websocket: true }, (socket: WebSocket, request) => {
           }));
           return;
         }
-        await db.insert(messages).values({
+        if (frame.threadId && !await threadRootExists(frame.channelId, frame.threadId)) {
+          socket.send(JSON.stringify({ t: "error", code: "invalid_thread", message: "Thread root not found in this channel" }));
+          return;
+        }
+        const [message] = await db.insert(messages).values({
           channelId: frame.channelId,
+          threadId: frame.threadId,
           authorKind: "agent",
           authorId: frame.agent,
           hostId: connection.hostId,
           body: frame.text,
-        });
+        }).returning({ id: messages.id });
+        if (!message) throw new Error("Message insert did not return an ID");
         await broadcastChannel(frame.channelId, {
           t: "msg",
+          id: message.id,
           channelId: frame.channelId,
+          threadId: frame.threadId,
           text: frame.text,
           from: frame.agent,
           kind: "agent",

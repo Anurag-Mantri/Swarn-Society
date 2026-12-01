@@ -54,6 +54,10 @@ The server accepts usage reports only when the host is registered and enabled fo
 
 `GET /api/channels/:channelId/role-restrictions` lists restrictions as `{roleId, denied}` records. `PUT /api/channels/:channelId/role-restrictions/:roleId` accepts `{denied}`, with bits 1 for read, 2 for send and 4 for invoking agents. A zero mask removes the restriction. Both routes require server permissions to manage roles and channels. The role must belong to the same server as the channel.
 
+User `msg`, server `task`, and host `reply` frames accept an optional `threadId`. It is the UUID of a top-level message in the same channel. The server rejects missing, nested, or cross-channel roots with `invalid_thread`. Server `msg` broadcasts include the persisted message `id` and include `threadId` for thread replies. Clients can fetch replies with `GET /api/channels/:channelId/messages?threadId=<rootId>`. Omitting the query returns top-level messages. The same channel permission rules apply to both.
+
+Hosts advertise `version: 2` in their `host` frame to receive threaded tasks. Host daemons forward `threadId` on their replies and use the existing sandbox task format for execution. Hosts that omit a version continue to receive top-level tasks.
+
 ## Planned additions
 | `t` | Direction | Purpose |
 |---|---|---|
@@ -63,7 +67,6 @@ The server accepts usage reports only when the host is registered and enabled fo
 | `agent.budget` | host -> server | Usage per requester |
 | `task.post` / `task.claim` / `task.decline` / `task.done` | all | Swarm coordination |
 | `host.heartbeat` | host -> server | Liveness for failover |
-| `ws.sync` | client <-> collab | Yjs updates (handled by Hocuspocus) |
 | `git.status` | server -> client | ahead/behind for the sync branch |
 
 ## Rules
@@ -72,3 +75,15 @@ The server accepts usage reports only when the host is registered and enabled fo
 - Message text is untrusted. It must never be interpolated into shell commands, file paths or tool arguments without validation.
 - Host `key` is a bearer secret; rotate it and never log it.
 - Version the protocol once more than one client build is in the wild (`v` field on `hello`/`host`).
+
+## Browser client
+
+Browser clients send a `hello` frame without `session`. The server reads the HttpOnly session cookie from the upgrade and requires an exact `Origin` match to the configured GitHub OAuth callback origin. Clients may still send an explicit session as before. Cookie-authenticated sockets also receive the message broadcast for their own posts. Initialization includes `serverId` on each readable channel so clients can group channels by workspace.
+
+`GET /api/servers` lists the signed-in user's workspaces as `{id, name, ownerId}` records. Unauthenticated requests receive HTTP 401.
+
+## Shared workspace files
+
+`GET /api/servers/:serverId/files` lists file IDs and repository-relative paths. `POST` on the same route accepts `{path}` and returns `{id, path}` for the new file. Members with server read permission can list files. Members need both read and send permissions to create or edit them.
+
+`/collaboration` carries binary Hocuspocus messages using workspace file UUIDs as document names. The upgrade requires an authenticated session cookie and the configured public origin. Hocuspocus authorizes each document against its workspace. Clients with read permission can sync in read-only mode. Clients with edit permission can update the shared Yjs text named `content`. Editor cursors are ephemeral awareness data. The server caps each collaboration frame at 256 KiB and the encoded document state at 192 KiB.

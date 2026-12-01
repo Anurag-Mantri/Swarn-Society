@@ -15,6 +15,8 @@ Keep each pull request on one task or a tightly related task group.
 - [x] Replace prototype JSON storage with Postgres and Drizzle, covered by disposable-database integration tests.
 - [x] Add the GitHub OAuth flow with mocked provider tests.
 - [ ] Verify OAuth against a registered GitHub app.
+- [x] Add the SvelteKit shell, workspace navigation, channel chat and threads.
+- [ ] Add host and agent management views.
 - [x] Add server role permissions for message access, agent invocation and server administration.
 - [x] Replace shared `HOST_KEY` with hashed, rotating host tokens.
 - [x] Mark hosts offline after missed heartbeat deadlines.
@@ -35,10 +37,10 @@ Keep each pull request on one task or a tightly related task group.
 ## Phase 2: Team workspace
 - [x] Add text, voice and task channel types.
 - [x] Add role-based channel permissions.
-- [ ] Add message threads.
-- [ ] Replace the textarea with Monaco and Yjs.
-- [ ] Add presence cursors and conflict-free file editing.
-- [ ] Add GitHub App integration.
+- [x] Add message threads.
+- [x] Replace the textarea with Monaco and Yjs.
+- [x] Add presence cursors and conflict-free file editing.
+- [x] Add GitHub App installation verification on the host.
 - [ ] Push workspace snapshots only to `swarmroom/<server>-live`.
 - [ ] Compare local and remote branch heads for fetch/pull state.
 - [ ] Link VSCode commits to workspace snapshot status.

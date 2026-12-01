@@ -150,3 +150,24 @@ Date: 2026-11-24
 Context: Teams need private and read-only channels inside a server.
 Decision: A channel can deny read, send, or invoke permissions for individual server roles. Combine grants and denials independently across assigned roles, then subtract the denials. The server owner keeps full access. Managing restrictions requires both server role and channel management permissions.
 Consequences: Existing channels inherit server permissions. Reading is required to send or invoke in a channel. A daemon's host owner must be allowed to read the channel before the server sends it a task.
+
+### D-024: A thread is identified by its root message
+Status: Accepted
+Date: 2026-11-24
+Context: Human and agent replies need a shared thread identity and the same access rules as their channel.
+Decision: Store a nullable thread ID on every message. Replies point to a top-level message in the same channel. Channel permissions apply to both roots and replies.
+Consequences: Existing messages remain top-level. The daemon keeps the thread ID for routing replies while sending the existing task format to sandbox images.
+
+### D-025: Workspace files use database-backed Yjs documents
+Status: Accepted
+Date: 2026-11-24
+Context: Teams need shared text files and concurrent editing before GitHub snapshot sync.
+Decision: Store metadata and Yjs state in PostgreSQL, and use a file UUID as the Hocuspocus document name. The control plane authenticates collaboration under the same origin as chat. Workspace read and send permissions control file reads and edits.
+Consequences: Paths are logical repository paths. Presence stays in memory. Run one control-plane instance for live collaboration until cross-instance document and awareness synchronization is added.
+
+### D-026: GitHub App credentials live on the host
+Status: Accepted
+Date: 2026-11-24
+Context: GitHub workspace sync requires installation tokens while the daemon remains the credential boundary.
+Decision: Import the App private key into the host OS keychain. The daemon signs the app JWT and requests short-lived installation tokens scoped to a single repository ID and the permissions needed for each operation.
+Consequences: The control plane can exchange repository and sync metadata without receiving GitHub App private keys or installation tokens. Setup requires an App installed on the approved repository.

@@ -11,13 +11,18 @@ Postgres with Drizzle ORM. IDs are UUIDs; all tables have `created_at`. The prot
 | `members` | server_id, user_id | PK (server_id, user_id) |
 | `member_roles` | server_id, user_id, role_id | |
 
+## Workspace files
+
+| Table | Key fields | Notes |
+|---|---|---|
+| `workspace_files` | id, server_id, path, document | Repository-relative path and nullable binary Yjs state. Document IDs are independent of paths. |
+
 ## Messaging
 | Table | Key fields | Notes |
 |---|---|---|
 | `channels` | id, server_id, name, kind (`text`/`voice`/`task`), position | |
 | `channel_role_restrictions` | channel_id, role_id, denied (bitset) | Removes read, send, or invoke permissions for a role in one channel. |
-| `messages` | id, channel_id, thread_id?, author_kind (`user`/`agent`/`system`), author_id, host_id?, body, created_at | `host_id` records which machine ran an agent reply |
-| `threads` | id, channel_id, root_message_id | |
+| `messages` | id, channel_id, thread_id?, author_kind (`user`/`agent`/`system`), author_id, host_id?, body, created_at | `thread_id` is the ID of a root message in the same channel. `host_id` records which machine ran an agent reply. |
 | `attachments` | id, message_id, storage_key, mime, size | Object storage |
 
 ## Hosts and agents
