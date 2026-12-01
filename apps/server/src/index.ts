@@ -63,6 +63,18 @@ await app.register(rateLimit, {
 });
 await app.register(websocket, {
   options: { maxPayload: 256 * 1024 },
+  preClose(done) {
+    const server = this.websocketServer;
+    const deadline = setTimeout(() => {
+      for (const socket of server.clients) socket.terminate();
+    }, 1_000);
+    deadline.unref();
+    for (const socket of server.clients) socket.close(1001, "Control plane shutting down");
+    server.close((error) => {
+      clearTimeout(deadline);
+      done(error);
+    });
+  },
 });
 await app.register(workspaceOidcRoutes, { providers: ssoProviders, publicOrigin });
 await app.register(githubAuthRoutes);
