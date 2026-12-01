@@ -19,7 +19,7 @@ app.addHook("onClose", async () => {
   await pool.end();
 });
 
-const address = await app.listen({ port: config.port, host: "0.0.0.0" });
+const address = await app.listen({ port: config.port, host: config.bindHost });
 app.log.info({ address }, "Swarmroom server listening");
 
 let stopping = false;

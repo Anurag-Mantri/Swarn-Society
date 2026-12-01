@@ -311,3 +311,10 @@ Date: 2026-11-30
 Context: Removing a role can also remove channel denials, which may increase a member's effective access.
 Decision: Allow the recorded workspace owner to revoke a grant. Serialize explicit role mutations within a workspace, and close the affected user's collaboration connections for that workspace so a reconnect checks current permissions.
 Consequences: Other grants and membership are preserved. The Owner role is reserved. Open chat tabs reload workspace access after reconnecting.
+
+### D-047: Trust forwarded client addresses from explicit proxy IPs
+Status: Accepted
+Date: 2026-11-30
+Context: Clients behind one reverse proxy otherwise share the proxy's HTTP request limit.
+Decision: Allow operators to bind Fastify to a specific address and list exact trusted proxy IPs. Forwarded client addresses affect rate limiting only when the proxy chain passes Fastify's address checks.
+Consequences: Direct deployments continue to rate limit by the peer address. The same-machine Caddy example can use a loopback listener.
