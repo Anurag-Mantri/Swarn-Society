@@ -38,6 +38,21 @@ export const messageSchema = z.object({
   threadId,
 }).strict();
 
+const persistedMessageSchema = messageSchema.extend({
+  id: z.string().uuid(),
+  channelId: z.string().uuid(),
+});
+
+export const messageBroadcastSchema = z.union([
+  persistedMessageSchema,
+  persistedMessageSchema.extend({
+    kind: z.literal("agent"),
+    from: text(100),
+    via: z.string().uuid(),
+    text: text(8000),
+  }),
+]);
+
 export const replySchema = z.object({
   t: z.literal("reply"),
   channelId: text(100),
@@ -132,3 +147,4 @@ export const workspacePathSchema = z.string().trim().min(1).max(240).refine((pat
 }, "Use a repository-relative path with letters, numbers, dots, underscores, or hyphens.");
 
 export const createWorkspaceFileSchema = z.object({ path: workspacePathSchema }).strict();
+export * from "./channel-restrictions.js";
