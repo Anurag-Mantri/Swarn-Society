@@ -1,5 +1,5 @@
+import { randomBytes, randomUUID } from "node:crypto";
 import { channel as diagnosticsChannel } from "node:diagnostics_channel";
-import { randomBytes } from "node:crypto";
 import WebSocket, { type RawData } from "ws";
 import { migrate } from "drizzle-orm/node-postgres/migrator";
 import { and, eq } from "drizzle-orm";
@@ -589,6 +589,30 @@ integration("Postgres-backed server routes", () => {
       }));
       expect(await invalidThread).toMatchObject({ code: "invalid_thread" });
 
+      const expectInvalidRoot = async (socket: WebSocket, frame: object) => {
+        const rejected = nextWebSocketFrame(socket, "invalid thread root", (result) =>
+          typeof result === "object" && result !== null && "code" in result && result.code === "invalid_thread");
+        socket.send(JSON.stringify(frame));
+        await rejected;
+      };
+      await expectInvalidRoot(userSocket, { t: "msg", channelId: channel.id, threadId: randomUUID(), text: "missing" });
+      await expectInvalidRoot(hostSocket, { t: "reply", channelId: typedChannels[0]!.id,
+        agent: "routing-agent", threadId: root.id, text: "wrong channel" });
+
+      const legacyHost = (await app.inject({ method: "POST", url: "/api/hosts", headers: { cookie },
+        payload: { machine: "legacy" } })).json<{ id: string; token: string }>();
+      const legacy = await connectWebSocket(url);
+      hostSockets.push(legacy);
+      const legacyReady = nextWebSocketFrame(legacy, "legacy registration", value =>
+        typeof value === "object" && value !== null && "t" in value && value.t === "host.registered");
+      legacy.send(JSON.stringify({ t: "host", token: legacyHost.token, machine: "legacy", agents: ["routing-agent"] }));
+      await legacyReady;
+      await db.update(agentHosts).set({ priority: 0 }).where(eq(agentHosts.hostId, legacyHost.id));
+      const legacyTasks: string[] = [];
+      legacy.on("message", (raw: RawData) => {
+        const frame = JSON.parse(raw.toString());
+        if (frame.t === "task") legacyTasks.push(frame.text);
+      });
       const threadedTask = nextWebSocketFrame(hostSocket, "threaded task", (frame) =>
         typeof frame === "object" && frame !== null && "t" in frame && frame.t === "task");
       userSocket.send(JSON.stringify({
@@ -608,6 +632,14 @@ integration("Postgres-backed server routes", () => {
       expect(threadHistory.statusCode).toBe(200);
       expect(threadHistory.json<Array<{ body: string }>>().map(({ body }) => body))
         .toEqual(["@routing-agent follow up", "thread complete"]);
+
+      const child = threadHistory.json<Array<{ id: string }>>()[0]!;
+      await expectInvalidRoot(userSocket, { t: "msg", channelId: channel.id, threadId: child.id, text: "nested" });
+      const preferred = nextWebSocketFrame(legacy, "top-level legacy routing", value =>
+        typeof value === "object" && value !== null && "t" in value && value.t === "task");
+      userSocket.send(JSON.stringify({ t: "msg", channelId: channel.id, text: "@routing-agent top level" }));
+      await preferred;
+      expect(legacyTasks).toEqual(["@routing-agent top level"]);
 
       const oldHostClosed = new Promise<number>((resolve) => {
         hostSocket.once("close", (code) => resolve(code));
@@ -644,7 +676,7 @@ integration("Postgres-backed server routes", () => {
     });
     expect(history.statusCode).toBe(200);
     const persistedMessages = history.json<Array<{ body: string; authorKind: string }>>();
-    expect(persistedMessages).toHaveLength(2);
+    expect(persistedMessages).toHaveLength(3);
     expect(persistedMessages).toEqual(expect.arrayContaining([
       expect.objectContaining({ authorKind: "user", body: "@routing-agent inspect this" }),
       expect.objectContaining({ authorKind: "agent", body: "completed" }),
