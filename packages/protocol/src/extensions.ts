@@ -44,3 +44,12 @@ export const extensionManifestRecordSchema = z.object({
 });
 
 export type ExtensionManifestRecord = z.infer<typeof extensionManifestRecordSchema>;
+
+export const hostExtensionApprovalRecordSchema = extensionApprovalSchema.extend({
+  hostId: z.string().uuid(),
+  manifestId: z.string().uuid(),
+  approvedBy: z.string().uuid(),
+  approvedAt: z.string().datetime(),
+});
+
+export type HostExtensionApprovalRecord = z.infer<typeof hostExtensionApprovalRecordSchema>;

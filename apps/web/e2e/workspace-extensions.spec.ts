@@ -47,3 +47,48 @@ test('reviews and registers a manifest and shows the immutable version to member
   await registry.getByRole('button', { name: 'Register version' }).click();
   await expect(registry.getByRole('alert')).toContainText('already registered');
 });
+
+test('a host owner approves a subset for one manifest version and can revoke it', async ({ signIn }) => {
+  const { page: owner } = await signIn('manifest-owner');
+  const member = await signIn('extension-host-owner');
+  const { id: serverId } = await write<{ id: string }>(owner.request, '/api/servers', { name: 'Extension consent' });
+  const workspace = `/api/servers/${serverId}`;
+  await write(owner.request, `${workspace}/members`, { userId: member.id });
+  const v1 = await write<{ id: string }>(owner.request, `${workspace}/extensions`, manifest);
+  await write(owner.request, `${workspace}/extensions`, { ...manifest, version: '2.0.0' });
+  await write(owner.request, '/api/hosts', { machine: 'Someone else’s host' });
+  const { id: hostId } = await write<{ id: string }>(member.page.request, '/api/hosts', { machine: 'My Blender host' });
+
+  const { page } = member;
+  await page.goto('/');
+  await page.getByRole('button', { name: 'Extensions', exact: true }).click();
+  const registry = page.getByRole('region', { name: 'Workspace extensions' });
+  const version = (number: string) => registry.getByRole('listitem').filter({ hasText: `Blender review v${number}` });
+  const panel = registry.getByRole('region', { name: 'Host approval' });
+  async function open(versionName: string) {
+    const row = version(versionName);
+    await row.getByText(`v${versionName}`, { exact: true }).click();
+    await row.getByRole('button', { name: 'Manage host approval' }).click();
+    await panel.getByLabel('Your host').selectOption(hostId);
+  }
+
+  await open('1.0.0');
+  await expect(panel.getByRole('option', { name: /Someone else’s host/ })).toHaveCount(0);
+  await expect(panel.getByText('No approval for this version.')).toBeVisible();
+  await expect(panel.getByRole('button', { name: 'Save host approval' })).toBeDisabled();
+  await panel.getByRole('checkbox', { name: 'resource.read', exact: true }).check();
+  await panel.getByRole('button', { name: 'Save host approval' }).click();
+  await expect(panel.getByText('Host approval saved.')).toBeVisible();
+  const approval = await page.request.get(`/api/hosts/${hostId}/extensions`);
+  expect(await approval.json()).toMatchObject([{ manifestId: v1.id, capabilities: ['resource.read'] }]);
+
+  await open('2.0.0');
+  await expect(panel.getByText('No approval for this version.')).toBeVisible();
+  await version('1.0.0').getByRole('button', { name: 'Manage host approval' }).click();
+  await panel.getByLabel('Your host').selectOption(hostId);
+  await expect(panel.getByRole('checkbox', { name: 'resource.read', exact: true })).toBeChecked();
+  await expect(panel.getByRole('checkbox', { name: 'snapshot.create', exact: true })).not.toBeChecked();
+  await panel.getByRole('button', { name: 'Revoke host approval' }).click();
+  await expect(panel.getByText('Host approval revoked.')).toBeVisible();
+  expect(await (await page.request.get(`/api/hosts/${hostId}/extensions`)).json()).toEqual([]);
+});

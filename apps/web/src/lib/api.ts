@@ -1,6 +1,6 @@
-import { auditPageSchema, creditAccountPageSchema, creditLedgerSchema, extensionManifestRecordSchema } from '@swarmroom/protocol';
+import { auditPageSchema, creditAccountPageSchema, creditLedgerSchema, extensionManifestRecordSchema, hostExtensionApprovalRecordSchema } from '@swarmroom/protocol';
 import type {
-  CreditAccount, CreditEntryInput, ExtensionManifest, AgentReputation, ChannelKind, ChannelUnread, GitHubCommitReceipt, KnowledgeExtractionInput,
+  CreditAccount, CreditEntryInput, ExtensionCapability, ExtensionManifest, AgentReputation, ChannelKind, ChannelUnread, GitHubCommitReceipt, KnowledgeExtractionInput,
   KnowledgeOverview, KnowledgeProposalFile, KnowledgeReview, KnowledgeReviewCandidate, MemoryNote,
   MemoryScope, TaskBid, TaskBidInput, TaskBidCandidate, TaskClaimant, TaskCoordinationMetrics,
   TaskPost, TaskReputationInput, TaskReputationReview, TaskResolution, TaskRun, VoiceJoin,
@@ -94,6 +94,29 @@ export const api = {
     if (!record.success || record.data.serverId !== workspaceId) throw new Error('The server returned an invalid manifest record.');
     return record.data;
   },
+  extensionApprovals: async (hostId: string, signal: AbortSignal) => {
+    const data = await request<unknown>(`/api/hosts/${encodeURIComponent(hostId)}/extensions`, { signal });
+    const approvals = hostExtensionApprovalRecordSchema.array().safeParse(data);
+    if (!approvals.success || approvals.data.some((record) => record.hostId !== hostId)) {
+      throw new Error('The server returned an invalid host approval list.');
+    }
+    return approvals.data;
+  },
+  approveExtension: async (hostId: string, manifestId: string, capabilities: ExtensionCapability[]) => {
+    const data = await request<unknown>(
+      `/api/hosts/${encodeURIComponent(hostId)}/extensions/${encodeURIComponent(manifestId)}/approval`,
+      { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ capabilities }) },
+    );
+    const approval = hostExtensionApprovalRecordSchema.safeParse(data);
+    if (!approval.success || approval.data.hostId !== hostId || approval.data.manifestId !== manifestId) {
+      throw new Error('The server returned an invalid host approval.');
+    }
+    return approval.data;
+  },
+  revokeExtensionApproval: (hostId: string, manifestId: string) =>
+    request<void>(`/api/hosts/${encodeURIComponent(hostId)}/extensions/${encodeURIComponent(manifestId)}/approval`, {
+      method: 'DELETE',
+    }),
   workspaceRoles: (workspaceId: string) =>
     request<WorkspaceRole[]>(`/api/servers/${encodeURIComponent(workspaceId)}/roles`),
   createRole: (workspaceId: string, name: string, permissions: number) =>
