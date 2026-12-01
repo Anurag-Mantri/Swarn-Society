@@ -15,3 +15,15 @@ Vite proxies `/api`, `/auth`, `/ws`, and `/collaboration` to Fastify. The browse
 ## Build
 
 Run `pnpm build`. Serve `apps/web/dist` and route `/api`, `/auth`, `/ws`, and `/collaboration` to Fastify under the same public origin. Configure `GITHUB_CALLBACK_URL` with that public origin and enable WebSocket upgrades for `/ws` and `/collaboration`.
+
+## Browser integration tests
+
+Build the workspace and install Chromium. Set `TEST_DATABASE_URL` to a disposable PostgreSQL database whose name ends in `_test`, and keep ports 3000 and 5173 free.
+
+```sh
+pnpm build
+pnpm --filter @swarmroom/web exec playwright install chromium
+pnpm --filter @swarmroom/web test:e2e
+```
+
+The suite applies migrations, starts Fastify and Vite, and seeds short-lived test sessions directly in PostgreSQL.
