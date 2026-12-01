@@ -38,6 +38,21 @@ export const messageSchema = z.object({
   threadId,
 }).strict();
 
+const persistedMessageSchema = messageSchema.extend({
+  id: z.string().uuid(),
+  channelId: z.string().uuid(),
+});
+
+export const messageBroadcastSchema = z.union([
+  persistedMessageSchema,
+  persistedMessageSchema.extend({
+    kind: z.literal("agent"),
+    from: text(100),
+    via: z.string().uuid(),
+    text: text(8000),
+  }),
+]);
+
 export const replySchema = z.object({
   t: z.literal("reply"),
   channelId: text(100),
@@ -124,3 +139,4 @@ export type HostRegistered = z.infer<typeof hostRegisteredSchema>;
 export type ErrorFrame = z.infer<typeof errorSchema>;
 export type HostClientFrame = z.infer<typeof hostClientFrameSchema>;
 export type HostServerFrame = z.infer<typeof hostServerFrameSchema>;
+export * from "./channel-restrictions.js";
