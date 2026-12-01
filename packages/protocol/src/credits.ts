@@ -15,6 +15,7 @@ export const creditEntrySchema = z.object({
   path: ["to"], message: "Choose a different destination account.",
 });
 
+export type CreditEntryInput = z.infer<typeof creditEntrySchema>;
 export type CreditAccount = z.infer<typeof creditAccountSchema>;
 
 export const creditAccountPageSchema = z.object({

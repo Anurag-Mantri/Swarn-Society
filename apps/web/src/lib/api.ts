@@ -1,6 +1,6 @@
 import { auditPageSchema, creditAccountPageSchema, creditLedgerSchema } from '@swarmroom/protocol';
 import type {
-  CreditAccount, AgentReputation, ChannelKind, ChannelUnread, GitHubCommitReceipt, KnowledgeExtractionInput,
+  CreditAccount, CreditEntryInput, AgentReputation, ChannelKind, ChannelUnread, GitHubCommitReceipt, KnowledgeExtractionInput,
   KnowledgeOverview, KnowledgeProposalFile, KnowledgeReview, KnowledgeReviewCandidate, MemoryNote,
   MemoryScope, TaskBid, TaskBidInput, TaskBidCandidate, TaskClaimant, TaskCoordinationMetrics,
   TaskPost, TaskReputationInput, TaskReputationReview, TaskResolution, TaskRun, VoiceJoin,
@@ -68,6 +68,8 @@ export const api = {
     if (!page.success) throw new Error('The server returned an invalid credit account list.');
     return page.data;
   },
+  recordCredit: (workspaceId: string, entry: CreditEntryInput) =>
+    post<unknown>(`/api/servers/${encodeURIComponent(workspaceId)}/credits`, entry),
   creditLedger: async (workspaceId: string, { kind, id }: CreditAccount, signal: AbortSignal) => {
     const query = new URLSearchParams({ kind, id });
     const data = await request<unknown>(`/api/servers/${encodeURIComponent(workspaceId)}/credits?${query}`, { signal });

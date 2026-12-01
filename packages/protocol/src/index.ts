@@ -160,7 +160,7 @@ export type { ExtensionCapability, ExtensionManifest } from "./extensions.js";
 export { adapterAckSchema, adapterFrameSchema } from "./adapter-frames.js";
 export type { AdapterFrame } from "./adapter-frames.js";
 export { creditAccountSchema, creditAccountPageSchema, creditEntrySchema, creditLedgerSchema } from "./credits.js";
-export type { CreditAccount, CreditAccountPage, CreditLedger } from "./credits.js";
+export type { CreditAccount, CreditAccountPage, CreditEntryInput, CreditLedger } from "./credits.js";
 export { memorySearchSchema, memoryWriteSchema } from "./memory.js";
 export type { MemoryNote, MemoryScope } from "./memory.js";
 export { githubCommitReceiptSchema } from "./github-receipt.js";

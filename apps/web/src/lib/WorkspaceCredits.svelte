@@ -2,6 +2,7 @@
   import { onDestroy, onMount } from 'svelte';
   import { creditAccountSchema, type CreditAccount, type CreditAccountPage, type CreditLedger } from '@swarmroom/protocol';
   import { api } from './api';
+  import CreditOperation from './CreditOperation.svelte';
 
   let { workspaceId }: { workspaceId: string } = $props();
   let kind = $state<CreditAccount['kind']>('agent');
@@ -14,6 +15,8 @@
   let ledgerRequest = $state.raw<AbortController | null>(null);
   let accountError = $state('');
   let ledgerError = $state('');
+  let operation = $state<{ kind: 'issue' | 'transfer'; account: CreditAccount } | null>(null);
+  let operationNotice = $state('');
 
   function message(problem: unknown, fallback: string) {
     return problem instanceof Error ? problem.message : fallback;
@@ -48,29 +51,44 @@
     void loadAccounts();
   }
 
-  async function openLedger(event: SubmitEvent) {
+  function openLedger(event: SubmitEvent) {
     event.preventDefault();
-    ledgerRequest?.abort();
-    ledger = null;
-    opened = null;
-    ledgerError = '';
     const account = creditAccountSchema.safeParse({ kind, id: accountId.trim() });
     if (!account.success) {
       ledgerError = 'Enter the account ID as a UUID.';
       return;
     }
+    void loadLedger(account.data);
+  }
+
+  async function loadLedger(account: CreditAccount) {
+    ledgerRequest?.abort();
+    ledger = null;
+    opened = null;
+    ledgerError = '';
     const controller = new AbortController();
     ledgerRequest = controller;
     try {
-      const result = await api.creditLedger(workspaceId, account.data, controller.signal);
+      const result = await api.creditLedger(workspaceId, account, controller.signal);
       controller.signal.throwIfAborted();
       ledger = result;
-      opened = account.data;
+      opened = account;
     } catch (problem) {
       if (!controller.signal.aborted) ledgerError = message(problem, 'Could not load the credit ledger.');
     } finally {
       if (ledgerRequest === controller) ledgerRequest = null;
     }
+  }
+
+  function startOperation(kind: 'issue' | 'transfer', account: CreditAccount) {
+    operationNotice = '';
+    operation = { kind, account };
+  }
+
+  function creditSaved() {
+    operation = null;
+    operationNotice = 'Credit entry recorded.';
+    if (opened) void loadLedger(opened);
   }
 
   onMount(() => { void loadAccounts(); });
@@ -114,10 +132,21 @@
   {#if ledgerRequest}<p role="status">Loading ledger…</p>{/if}
   {#if ledgerError}<p role="alert">{ledgerError}</p>{/if}
 
+  {#if operationNotice}<p role="status">{operationNotice}</p>{/if}
+  {#if operation}
+    <CreditOperation {workspaceId} mode={operation.kind} account={operation.account}
+      onsaved={creditSaved} onclose={() => { operation = null; }} />
+  {/if}
   {#if ledger && opened}
     <section aria-label="Account entries">
       <h2>{accounts.find((account) => account.id === opened?.id)?.label ?? opened.id}</h2>
+      <p>Account ID <code>{opened.id}</code></p>
       <p>Balance <strong>{ledger.balance} credits</strong></p>
+      {#if !operation}
+        {@const account = opened}
+        <button type="button" onclick={() => startOperation('issue', account)}>Issue credits</button>
+        <button type="button" disabled={ledger.balance === '0'} onclick={() => startOperation('transfer', account)}>Transfer credits</button>
+      {/if}
       <h3>Recent activity</h3>
       {#if ledger.entries.length}
         <ul>
