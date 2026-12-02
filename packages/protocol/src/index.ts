@@ -145,3 +145,4 @@ export { maximumSnapshotBytes, maximumSnapshotFiles, workspaceSnapshotBranch, wo
 export type { WorkspaceSnapshot } from "./workspace-snapshot.js";
 export * from "./channel-restrictions.js";
 export * from "./task-posts.js";
+export * from "./knowledge.js";
