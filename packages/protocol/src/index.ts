@@ -146,3 +146,5 @@ export type { WorkspaceSnapshot } from "./workspace-snapshot.js";
 export * from "./channel-restrictions.js";
 export * from "./task-posts.js";
 export * from "./knowledge.js";
+export { extensionApprovalSchema, extensionCapability, extensionManifestSchema } from "./extensions.js";
+export type { ExtensionCapability, ExtensionManifest } from "./extensions.js";
