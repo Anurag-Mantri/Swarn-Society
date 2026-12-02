@@ -22,7 +22,9 @@ it.skipIf(process.platform !== "linux")("binds each file report to its registere
   if (!address || typeof address === "string") throw new Error("Missing test port");
   const signals: AbortSignal[] = [];
   const reports: AdapterFrame[][] = [];
-  const finished = Promise.withResolvers<void>();
+  let complete!: () => void;
+  let fail!: (reason: unknown) => void;
+  const finished = new Promise<void>((resolve, reject) => { complete = resolve; fail = reject; });
   const client = new HostClient({ controlPlaneUrl: new URL(`ws://127.0.0.1:${address.port}`),
     agents: ["scout"], machine: "test host" }, "fixture-token",
     new SandboxRunner({ run: async () => { throw new Error("Unexpected task"); } }), { recordTask: async () => {} },
@@ -52,15 +54,15 @@ it.skipIf(process.platform !== "linux")("binds each file report to its registere
         socket.send(JSON.stringify({ t: "adapter.ack", action: frame.t.slice("adapter.".length), id }));
         if (frame.t === "adapter.session.stop") {
           if (index === 0) socket.close(1001);
-          else finished.resolve();
+          else complete();
         }
-      } catch (error) { finished.reject(error); }
+      } catch (error) { fail(error); }
     });
   });
   await writeFile(join(root, file), contents);
   const running = client.start();
   try {
-    await finished.promise;
+    await finished;
     const prefix = ["adapter.register", "adapter.session.start", "adapter.resource"];
     expect(reports.map(frames => frames.map(frame => frame.t))).toEqual([
       [...prefix, "adapter.session.stop"], prefix, [...prefix, "adapter.snapshot", "adapter.session.stop"],
