@@ -110,3 +110,66 @@ test('binary document sync preserves concurrent edits and enforces live permissi
     for (const session of sessions) session.close();
   }
 });
+
+test('persists binary edits and coalesced provenance together after a failed store', async ({ signIn, database }) => {
+  const author = await signIn('file-author');
+  const peer = await signIn('file-peer');
+  const { id: workspace } = await write<{ id: string }>(author.page.request, '/api/servers', { name: 'Edit provenance' });
+  const base = `/api/servers/${workspace}`;
+  await write(author.page.request, base + '/members', { userId: peer.id });
+  const { id: file } = await write<{ id: string }>(author.page.request, base + '/files', { path: 'text.txt' });
+  const writer = connectFile(file, await cookieFor(author.page));
+  const reader = connectFile(file, await cookieFor(peer.page));
+  const documentText = async () => {
+    const result = await database.query('select document from workspace_files where id = $1', [file]);
+    const doc = new Y.Doc();
+    try {
+      if (result.rows[0].document) Y.applyUpdate(doc, result.rows[0].document);
+      return doc.getText('content').toString();
+    } finally { doc.destroy(); }
+  };
+  const events = async () => (await database.query(
+    "select event from knowledge_sources where server_id = $1 and source_id like 'edited:%'", [workspace],
+  )).rows.map(row => row.event);
+  try {
+    await expect.poll(() => writer.provider.synced && reader.provider.synced).toBe(true);
+    // A sequence survives rollback and signals that persistence actually failed.
+    await database.query(`create schema store_failure_test;
+      create sequence store_failure_test.attempt;
+      create table store_failure_test.files(id uuid primary key);
+      create function store_failure_test.reject_edit() returns trigger language plpgsql as $$
+      begin
+        if exists(select 1 from store_failure_test.files where id::text = new.event->>'fileId') then
+          perform nextval('store_failure_test.attempt');
+          raise exception 'Fixture store failure';
+        end if;
+        return new;
+      end $$;
+      create trigger test_edit_store before insert on knowledge_sources for each row
+        execute function store_failure_test.reject_edit();`);
+    await database.query('insert into store_failure_test.files values ($1)', [file]);
+    writer.text.insert(0, 'hello');
+    writer.text.insert(5, ' world');
+    await expect.poll(async () => (await database.query('select is_called from store_failure_test.attempt')).rows[0].is_called).toBe(true);
+    expect(await documentText()).toBe('');
+    expect(await events()).toEqual([]);
+
+    await database.query('delete from store_failure_test.files where id = $1', [file]);
+    await expect.poll(() => reader.text.toString()).toBe('hello world');
+    reader.text.insert(11, '!');
+    await expect.poll(documentText).toBe('hello world!');
+    const edits = await events();
+    expect(new Set(edits.map(event => event.actor.id))).toEqual(new Set([author.id, peer.id]));
+    expect(new Set(edits.map(event => event.sourceId)).size).toBe(edits.length);
+    for (const event of edits) {
+      const minute = Date.parse(event.occurredAt);
+      expect(minute % 60000).toBe(0);
+      expect(event).toEqual({ type: 'file.changed', fileId: file, serverId: workspace, actor: { kind: 'person', id: event.actor.id },
+        occurredAt: event.occurredAt, sourceId: `edited:${file}:${event.actor.id}:${minute}` });
+    }
+  } finally {
+    writer.close();
+    reader.close();
+    await database.query('drop schema if exists store_failure_test cascade');
+  }
+});

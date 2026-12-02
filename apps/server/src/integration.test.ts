@@ -246,6 +246,9 @@ integration("Postgres-backed server routes", () => {
     expect(file.json()).toMatchObject({ path: "src/main.ts" });
     const fileList = await app.inject({ url: filesUrl, headers: { cookie } });
     expect(fileList.json()).toEqual([file.json()]);
+    const [fileSource] = await db.select().from(knowledgeSources)
+      .where(eq(knowledgeSources.sourceId, `created:${file.json<{ id: string }>().id}`));
+    expect(fileSource).toMatchObject({ serverId: server.id, channelId: null, type: "file.changed" });
     const snapshot = await app.inject({ url: `${filesUrl}/snapshot`, headers: { cookie } });
     expect(snapshot.statusCode).toBe(200);
     expect(snapshot.headers["cache-control"]).toBe("no-store");
@@ -487,6 +490,9 @@ integration("Postgres-backed server routes", () => {
     });
     expect(agentResponse.statusCode).toBe(201);
 
+    const foreign = await app.inject({ method: "POST", url: "/api/servers", headers: { cookie }, payload: { name: "Foreign workspace" } });
+    expect((await app.inject({ method: "POST", url: `/api/servers/${foreign.json().id}/agents`, headers: { cookie },
+      payload: { name: "foreign-only" } })).statusCode).toBe(201);
     const hostResponse = await app.inject({
       method: "POST",
       url: "/api/hosts",
@@ -528,7 +534,7 @@ integration("Postgres-backed server routes", () => {
 
       const task = nextWebSocketFrame(hostSocket, "agent task", (frame) =>
         typeof frame === "object" && frame !== null && "t" in frame && frame.t === "task");
-      userSocket.send(JSON.stringify({ t: "msg", channelId: channel.id, text: "@routing-agent inspect this" }));
+      userSocket.send(JSON.stringify({ t: "msg", channelId: channel.id, text: "@routing-agent @routing-agent @foreign-only @unknown inspect this" }));
       expect(await task).toMatchObject({
         t: "task",
         channelId: channel.id,
@@ -689,8 +695,26 @@ integration("Postgres-backed server routes", () => {
     expect(history.statusCode).toBe(200);
     const persistedMessages = history.json<Array<{ body: string; authorKind: string }>>();
     expect(persistedMessages).toHaveLength(3);
+    const messageSources = await db.select().from(knowledgeSources).where(and(
+      eq(knowledgeSources.channelId, channel.id), eq(knowledgeSources.type, "message.posted"),
+    ));
+    expect(messageSources).toHaveLength(5);
+    expect(messageSources.map(({ event }) => event)).toEqual(expect.arrayContaining([
+      expect.objectContaining({ author: { kind: "person", id: userId } }),
+      expect.objectContaining({ author: expect.objectContaining({ kind: "agent" }) }),
+    ]));
+    const root = history.json<Array<{ id: string; body: string }>>().find(row => row.body.includes("inspect this"));
+    const source = messageSources.find(row => row.sourceId === root?.id);
+    expect(source?.event).toMatchObject({ mentionedAgentIds: [agentResponse.json().id] });
+    expect(JSON.stringify(messageSources)).not.toContain("inspect this");
+    const evidence = await db.select({ relation: knowledgeEdges.relation }).from(knowledgeEdgeSources)
+      .innerJoin(knowledgeEdges, eq(knowledgeEdges.id, knowledgeEdgeSources.edgeId))
+      .where(eq(knowledgeEdgeSources.sourceId, source!.id));
+    expect(evidence.filter(edge => edge.relation === "mentioned_in")).toHaveLength(1);
+    expect(JSON.stringify(messageSources)).not.toContain("follow up");
+
     expect(persistedMessages).toEqual(expect.arrayContaining([
-      expect.objectContaining({ authorKind: "user", body: "@routing-agent inspect this" }),
+      expect.objectContaining({ authorKind: "user", body: "@routing-agent @routing-agent @foreign-only @unknown inspect this" }),
       expect.objectContaining({ authorKind: "agent", body: "completed" }),
     ]));
   }, 30_000);
@@ -939,6 +963,10 @@ integration("Postgres-backed server routes", () => {
       resolution: "done", result: "Shared the completed summary.",
       resolvedBy: bidder.id, claimedByAgentId: winner.agentId,
     });
+    const taskSources = await db.select({ type: knowledgeSources.type, event: knowledgeSources.event })
+      .from(knowledgeSources).where(eq(knowledgeSources.sourceId, taskId));
+    expect(taskSources.map(({ type }) => type).sort()).toEqual(["task.assigned", "task.completed", "task.posted"]);
+    expect(JSON.stringify(taskSources)).not.toContain("Shared the completed summary.");
     expect((await app.inject({
       method: "POST", url: resolvePath, headers: authorHeaders, payload: { resolution: "cancelled" },
     })).statusCode).toBe(409);
