@@ -39,6 +39,21 @@ export const messageSchema = z.object({
   threadId,
 }).strict();
 
+const persistedMessageSchema = messageSchema.extend({
+  id: z.string().uuid(),
+  channelId: z.string().uuid(),
+});
+
+export const messageBroadcastSchema = z.union([
+  persistedMessageSchema,
+  persistedMessageSchema.extend({
+    kind: z.literal("agent"),
+    from: text(100),
+    via: z.string().uuid(),
+    text: text(8000),
+  }),
+]);
+
 export const replySchema = z.object({
   t: z.literal("reply"),
   channelId: text(100),
@@ -132,15 +147,13 @@ export type HostServerFrame = z.infer<typeof hostServerFrameSchema>;
 export { createWorkspaceFileSchema, workspacePathSchema } from "./workspace-path.js";
 export { maximumSnapshotBytes, maximumSnapshotFiles, workspaceSnapshotBranch, workspaceSnapshotSchema } from "./workspace-snapshot.js";
 export type { WorkspaceSnapshot } from "./workspace-snapshot.js";
-export { claimTaskPostSchema, createTaskPostSchema, resolveTaskPostSchema } from "./task-posts.js";
-export type { TaskClaimant, TaskPost, TaskResolution } from "./task-posts.js";
-export { createTaskBidSchema } from "./task-posts.js";
-export type { TaskBid, TaskBidInput } from "./task-posts.js";
-export type { TaskCoordinationMetrics } from "./task-posts.js";
-export type { KnowledgeOverview } from "./knowledge.js";
+export * from "./channel-restrictions.js";
+export * from "./task-posts.js";
+export * from "./knowledge.js";
 export { extensionApprovalSchema, extensionCapability, extensionManifestSchema } from "./extensions.js";
 export type { ExtensionCapability, ExtensionManifest } from "./extensions.js";
 export { adapterAckSchema, adapterFrameSchema } from "./adapter-frames.js";
 export type { AdapterFrame } from "./adapter-frames.js";
 export { creditAccountSchema, creditEntrySchema } from "./credits.js";
 export type { CreditAccount } from "./credits.js";
+export * from "./audit.js";
