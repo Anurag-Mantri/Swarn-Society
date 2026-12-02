@@ -48,3 +48,12 @@ Check each model provider's terms before letting other people consume a host's A
 
 ## Prototype gaps (known)
 Name-only login, shared `HOST_KEY`, no sandbox (agents only chat), no rate limiting beyond daemon token budgets, JSON-file storage. None of these are acceptable for a public deployment.
+
+### Web dependency audit
+
+The web build emits static assets. Fastify handles the deployed API. The
+SvelteKit upgrade includes the remote-form fixes even though this app defines
+no remote forms. The remaining esbuild advisory in the reviewed lockfile is
+under drizzle-kit’s development-only TypeScript loader. Migrations use its CLI
+to load configuration. They do not start an esbuild development server, the
+entry point affected by the advisory.
