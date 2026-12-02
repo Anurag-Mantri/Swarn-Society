@@ -5,9 +5,13 @@
   "publisher": "swarmroom",
   "version": "0.1.0",
   "private": true,
-  "engines": { "vscode": "^1.96.0" },
+  "engines": {
+    "vscode": "^1.96.0"
+  },
   "main": "./dist/extension.cjs",
-  "extensionKind": ["workspace"],
+  "extensionKind": [
+    "workspace"
+  ],
   "capabilities": {
     "virtualWorkspaces": false,
     "untrustedWorkspaces": {
@@ -16,12 +20,14 @@
     }
   },
   "contributes": {
-    "commands": [{
-      "command": "swarmroom.snapshotStatus",
-      "title": "Check Workspace Snapshot Status",
-      "category": "Swarmroom",
-      "enablement": "isWorkspaceTrusted"
-    }],
+    "commands": [
+      {
+        "command": "swarmroom.snapshotStatus",
+        "title": "Check Workspace Snapshot Status",
+        "category": "Swarmroom",
+        "enablement": "isWorkspaceTrusted"
+      }
+    ],
     "configuration": {
       "title": "Swarmroom",
       "properties": {
@@ -30,23 +36,41 @@
           "scope": "machine",
           "description": "Absolute path to the installed daemon's dist/github/cli.js."
         },
-        "swarmroom.snapshotStatus.appId": { "type": "string", "scope": "machine", "description": "GitHub App ID." },
-        "swarmroom.snapshotStatus.installationId": { "type": "string", "scope": "machine", "description": "GitHub App installation ID." },
-        "swarmroom.snapshotStatus.repositoryId": { "type": "string", "scope": "machine", "description": "GitHub repository ID." },
-        "swarmroom.snapshotStatus.workspaceId": { "type": "string", "scope": "machine", "description": "Swarmroom workspace UUID." }
+        "swarmroom.snapshotStatus.appId": {
+          "type": "string",
+          "scope": "machine",
+          "description": "GitHub App ID."
+        },
+        "swarmroom.snapshotStatus.installationId": {
+          "type": "string",
+          "scope": "machine",
+          "description": "GitHub App installation ID."
+        },
+        "swarmroom.snapshotStatus.repositoryId": {
+          "type": "string",
+          "scope": "machine",
+          "description": "GitHub repository ID."
+        },
+        "swarmroom.snapshotStatus.workspaceId": {
+          "type": "string",
+          "scope": "machine",
+          "description": "Swarmroom workspace UUID."
+        }
       }
     }
   },
   "scripts": {
     "build": "esbuild src/extension.ts --bundle --platform=node --target=node20 --external:vscode --outfile=dist/extension.cjs",
     "lint": "tsc -p tsconfig.json --noEmit",
-    "typecheck": "tsc -p tsconfig.json --noEmit"
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "test:host": "node test/launch.cjs"
   },
   "devDependencies": {
     "@types/node": "^22.15.30",
     "@types/vscode": "1.96.0",
+    "@vscode/test-electron": "^2.5.2",
     "esbuild": "^0.25.12",
     "typescript": "^5.8.3",
-    "zod": "^3.25.76"
+    "zod": "^4.6.6"
   }
 }
