@@ -3,7 +3,7 @@ import { randomBytes, randomUUID } from "node:crypto";
 import { channel as diagnosticsChannel } from "node:diagnostics_channel";
 import WebSocket, { type RawData } from "ws";
 import { migrate } from "drizzle-orm/node-postgres/migrator";
-import { and, eq } from "drizzle-orm";
+import { and, eq, sql } from "drizzle-orm";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { app, expireStaleHosts, flushHostStatusUpdates } from "./index.js";
 import { config } from "./config.js";
@@ -11,7 +11,7 @@ import { db, pool } from "./db/index.js";
 import { agentHosts, agentUsage, agents, channels, hosts, members, messages, sessions, users } from "./db/schema.js";
 import { knowledgeEdges, knowledgeEdgeSources, knowledgeSources } from "./db/knowledge-schema.js";
 import { rebuildKnowledgeGraph } from "./knowledge/rebuild.js";
-import { storeKnowledgeEvent } from "./knowledge/storage.js";
+import { recordKnowledgeEvent, storeKnowledgeEvent } from "./knowledge/storage.js";
 import { permissions } from "./permissions.js";
 import { hashSecret } from "./security.js";
 
@@ -1136,6 +1136,46 @@ integration("Postgres-backed server routes", () => {
     expect(await db.select().from(knowledgeSources).where(eq(knowledgeSources.serverId, serverId))).toHaveLength(0);
     expect(await db.select().from(knowledgeEdgeSources).where(eq(knowledgeEdgeSources.edgeId, edges[0]!.id))).toHaveLength(0);
   }, 30_000);
+
+  it("waits for a live graph writer and rolls back repairs on a later invalid source", async () => {
+    const headers = { cookie: `session=${sessionSecret}` };
+    const workspace = await inject({ method: "POST", url: "/api/servers", headers, payload: { name: "Repair ordering" } });
+    const serverId: string = workspace.json().id;
+    const event = { type: "file.changed", serverId, sourceId: randomUUID(), fileId: randomUUID(),
+      actor: { kind: "person", id: userId }, occurredAt: new Date().toISOString() };
+    await storeKnowledgeEvent(event);
+    let rebuild: ReturnType<typeof rebuildKnowledgeGraph> | undefined;
+    const live = await db.transaction(async tx => {
+      const inserted = await recordKnowledgeEvent(tx, { ...event, fileId: randomUUID(), sourceId: randomUUID() });
+      const { rows: [writer] } = await tx.execute<{ pid: number }>(sql`select pg_backend_pid() as pid`);
+      rebuild = rebuildKnowledgeGraph(serverId);
+      await vi.waitFor(async () => {
+        const blocked = await pool.query(
+          "select 1 from pg_stat_activity where wait_event = 'advisory' and $1 = any(pg_blocking_pids(pid))", [writer!.pid]);
+        expect(blocked.rowCount).toBe(1);
+      });
+      return inserted;
+    });
+    expect(await rebuild).toEqual({ sourcesReplayed: 2 });
+    const snapshot = async () => {
+      const tables = ["knowledge_sources", "knowledge_nodes", "knowledge_edges", "knowledge_node_sources", "knowledge_edge_sources"];
+      return Promise.all(tables.map(async table => (await pool.query(
+        `select to_jsonb(t) as value from ${table} t where server_id = $1 order by to_jsonb(t)`, [serverId])).rows));
+    };
+    const intact = await snapshot();
+    for (const rows of intact) expect(rows.length).toBeGreaterThan(0);
+    expect(intact[0]?.some(row => row.value.id === live.sourceId)).toBe(true);
+    for (const evidence of intact.slice(3)) expect(evidence.some(row => row.value.source_id === live.sourceId)).toBe(true);
+
+    const sources = await db.select().from(knowledgeSources).where(eq(knowledgeSources.serverId, serverId)).orderBy(knowledgeSources.id);
+    await db.delete(knowledgeEdgeSources).where(eq(knowledgeEdgeSources.sourceId, sources[0]!.id));
+    // First source will restore its missing links before the second source fails its identity check.
+    await db.update(knowledgeSources).set({ event: { ...event, sourceId: "inconsistent" } })
+      .where(eq(knowledgeSources.id, sources[1]!.id));
+    const before = await snapshot();
+    await expect(rebuildKnowledgeGraph(serverId)).rejects.toThrow("metadata check");
+    expect(await snapshot()).toEqual(before);
+  });
 
   it("registers immutable manifests and limits approval to the host owner's declared capabilities", async () => {
     const headers = { cookie: `session=${sessionSecret}` };
