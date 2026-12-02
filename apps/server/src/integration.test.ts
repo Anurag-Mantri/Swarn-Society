@@ -1142,7 +1142,7 @@ integration("Postgres-backed server routes", () => {
     const workspace = await inject({ method: "POST", url: "/api/servers", headers, payload: { name: "Repair ordering" } });
     const serverId: string = workspace.json().id;
     const event = { type: "file.changed", serverId, sourceId: randomUUID(), fileId: randomUUID(),
-      actor: { kind: "person", id: userId }, occurredAt: new Date().toISOString() };
+      actor: { kind: "person", id: userId }, occurredAt: new Date().toISOString() } as const;
     await storeKnowledgeEvent(event);
     let rebuild: ReturnType<typeof rebuildKnowledgeGraph> | undefined;
     const live = await db.transaction(async tx => {
