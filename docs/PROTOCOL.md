@@ -137,4 +137,21 @@ The response includes `{serverId, events, nextCursor}` with newest events first.
 
 `GET /api/servers/:serverId/memory?scope=workspace|channel|agent&targetId=<id>&q=<query>` searches at most 100 saved notes within exactly one scope. Workspace scope omits the target. Channel scope uses channel read permissions. Agent scope is visible to the agent's owner with workspace read access.
 
-`POST` accepts `{scope, targetId?, body}` and also requires send permission in that scope. `DELETE /api/servers/:serverId/memory/:noteId` removes a note only for its author. The Memory view searches these explicit notes using PostgreSQL text search. The daemon does not automatically add notes to model requests.
+`POST` accepts `{scope, targetId?, body}` and also requires send permission in that scope. `DELETE /api/servers/:serverId/memory/:noteId` removes a note only for its author while they retain write access to its scope. The Memory view searches these explicit notes using PostgreSQL text search. The daemon does not automatically add notes to model requests.
+## Extension manifests and host consent
+
+These HTTP routes require a user session. Path IDs are UUIDs. A manifest record
+contains `id`, `serverId`, `registeredBy`, `slug`, `version`, `manifest`, and
+`createdAt`. An approval record contains `hostId`, `manifestId`, `approvedBy`,
+`capabilities`, and `approvedAt`. Timestamps are ISO 8601 strings.
+
+| Method and path | Request and response |
+|---|---|
+| `GET /api/servers/:serverId/extensions` | Workspace readers receive an array of manifest records. |
+| `POST /api/servers/:serverId/extensions` | Requires agent management. Send a manifest matching `extensionManifestSchema` with its slug, name, version, protocol version, operating systems, resources, capabilities and any required snapshot format. Returns the immutable record with 201. Reusing a workspace slug and version returns 409. |
+| `GET /api/hosts/:hostId/extensions` | The host owner receives an array of current approval records. |
+| `PUT /api/hosts/:hostId/extensions/:manifestId/approval` | The owner of a non-revoked host must have read access to the manifest's workspace. Send `{capabilities}` matching `extensionApprovalSchema` with a nonempty subset of the version's declared capabilities. Returns the saved approval with 200. A subsequent PUT replaces that version's capability set. Undeclared capabilities return 400. |
+| `DELETE /api/hosts/:hostId/extensions/:manifestId/approval` | The host owner revokes that version's approval. Returns 204 with an empty body, including when the approval is already absent. |
+
+Each new manifest version needs its own host approval. The manifest format and
+a complete example are in [Extensions](EXTENSIONS.md).
