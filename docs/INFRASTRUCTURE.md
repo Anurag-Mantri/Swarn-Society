@@ -6,12 +6,13 @@ Swarmroom needs a Fastify control plane, PostgreSQL, the static SvelteKit client
 
 Run Node.js 22, the pnpm version from the root package manifest, and PostgreSQL 16, which matches CI. Start PostgreSQL and create an application database and role. Point the server and migration command at that database using `DATABASE_URL`. Keep the separate integration-test database disposable and give it a name ending in `_test`.
 
-From the repository root, install the workspace and apply migrations:
+From the repository root, install the workspace, apply migrations, and build the server’s shared packages:
 
 ```sh
 pnpm install --frozen-lockfile
 pnpm --filter @swarmroom/server db:migrate
 pnpm --filter @swarmroom/protocol build
+pnpm --filter @swarmroom/knowledge-graph build
 ```
 
 For browser sign-in, configure a GitHub OAuth app with the callback `http://localhost:5173/auth/github/callback` and set the server's `GITHUB_CALLBACK_URL` to that exact URL. Start the server and client in separate terminals:
