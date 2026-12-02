@@ -10,6 +10,8 @@ import { db, pool } from "./db/index.js";
 import { agentHosts, agentUsage, agents, channels, hosts, members, messages, sessions, users } from "./db/schema.js";
 import { hashSecret } from "./security.js";
 
+// The integration suite drives every scenario against one in-process API.
+vi.hoisted(() => vi.stubEnv("HTTP_RATE_LIMIT_PER_MINUTE", "1000"));
 const databaseUrl = process.env.TEST_DATABASE_URL;
 const integration = describe.skipIf(!databaseUrl);
 
@@ -84,6 +86,7 @@ integration("Postgres-backed server routes", () => {
     await app.close();
     await flushHostStatusUpdates();
     await pool.end();
+    vi.unstubAllEnvs();
   });
 
   afterEach(() => {
@@ -241,6 +244,13 @@ integration("Postgres-backed server routes", () => {
     expect(file.json()).toMatchObject({ path: "src/main.ts" });
     const fileList = await app.inject({ url: filesUrl, headers: { cookie } });
     expect(fileList.json()).toEqual([file.json()]);
+    const snapshot = await app.inject({ url: `${filesUrl}/snapshot`, headers: { cookie } });
+    expect(snapshot.statusCode).toBe(200);
+    expect(snapshot.headers["cache-control"]).toBe("no-store");
+    expect(snapshot.json()).toEqual({ serverId: server.id, files: [{ path: "src/main.ts", content: "" }] });
+    expect((await app.inject({
+      url: `${filesUrl}/snapshot`, headers: { cookie: `session=${outsiderSecret}` },
+    })).statusCode).toBe(403);
     expect((await app.inject({
       method: "POST", url: filesUrl, headers: { cookie }, payload: { path: "SRC" },
     })).statusCode).toBe(409);
@@ -681,6 +691,274 @@ integration("Postgres-backed server routes", () => {
       expect.objectContaining({ authorKind: "user", body: "@routing-agent inspect this" }),
       expect.objectContaining({ authorKind: "agent", body: "completed" }),
     ]));
+  }, 30_000);
+
+  it("allows one concurrent claim for an open task and restricts claims to owned agents", async () => {
+    const headers = { cookie: `session=${sessionSecret}` };
+    const workspace = await app.inject({
+      method: "POST", url: "/api/servers", headers, payload: { name: "Task board test" },
+    });
+    expect(workspace.statusCode).toBe(201);
+    const { id: serverId } = workspace.json<{ id: string }>();
+    const channelResponse = await app.inject({
+      method: "POST", url: `/api/servers/${serverId}/channels`, headers, payload: { name: "queue", kind: "task" },
+    });
+    expect(channelResponse.statusCode).toBe(201);
+    const { id: channelId } = channelResponse.json<{ id: string }>();
+    const url = `/api/channels/${channelId}/tasks`;
+    expect((await app.inject({ url })).statusCode).toBe(401);
+    expect((await app.inject({ method: "POST", url, headers, payload: { title: " " } })).statusCode).toBe(400);
+    const posted = await app.inject({
+      method: "POST", url, headers, payload: { title: "Review the docs", description: "Check task examples" },
+    });
+    expect(posted.statusCode).toBe(201);
+    const task = posted.json<{ id: string }>();
+    expect(task).toMatchObject({ channelId, createdBy: userId, title: "Review the docs", claimedByAgentId: null });
+
+    const selectedAgents = [];
+    for (const name of ["reviewer-a", "reviewer-b"]) {
+      const created = await app.inject({
+        method: "POST", url: `/api/servers/${serverId}/agents`, headers, payload: { name },
+      });
+      expect(created.statusCode).toBe(201);
+      selectedAgents.push({ id: created.json<{ id: string }>().id, name });
+    }
+    const claimants = await app.inject({ url: `${url}/claimants`, headers });
+    expect(claimants.json()).toEqual(selectedAgents);
+
+    const [teammate] = await db.insert(users).values({ githubId: "task-claim-test", handle: "teammate" }).returning();
+    if (!teammate) throw new Error("Could not create task channel member");
+    const teammateSecret = randomBytes(32).toString("base64url");
+    await db.insert(sessions).values({
+      userId: teammate.id, secretHash: hashSecret(teammateSecret), expiresAt: new Date(Date.now() + 60_000),
+    });
+    expect((await app.inject({
+      method: "POST", url: `/api/servers/${serverId}/members`, headers, payload: { userId: teammate.id },
+    })).statusCode).toBe(201);
+    const firstAgent = selectedAgents[0]!;
+    expect((await app.inject({
+      method: "POST", url: `${url}/${task.id}/claim`, headers: { cookie: `session=${teammateSecret}` },
+      payload: { agentId: firstAgent.id },
+    })).statusCode).toBe(403);
+
+    const claims = await Promise.all(selectedAgents.map(({ id: agentId }) => app.inject({
+      method: "POST", url: `${url}/${task.id}/claim`, headers, payload: { agentId },
+    })));
+    expect(claims.map(({ statusCode }) => statusCode).sort()).toEqual([200, 409]);
+    const winner = claims.find(({ statusCode }) => statusCode === 200)?.json<{ claimedByAgentId: string }>();
+    expect(winner).toBeDefined();
+    const list = await app.inject({ url, headers });
+    expect(list.json()).toEqual([expect.objectContaining({ id: task.id, ...winner, claimedAt: expect.any(String) })]);
+    expect((await app.inject({
+      method: "POST", url: `${url}/${task.id}/claim`, headers, payload: { agentId: winner?.claimedByAgentId },
+    })).statusCode).toBe(200);
+    const losingAgentId = selectedAgents.find(({ id }) => id !== winner?.claimedByAgentId)?.id;
+    const duplicate = await app.inject({
+      method: "POST", url, headers, payload: { title: "  REVIEW   THE docs  " },
+    });
+    expect(duplicate.statusCode).toBe(201);
+    expect(duplicate.json()).toMatchObject({ intent: "review the docs" });
+    const duplicateClaim = await app.inject({
+      method: "POST", url: `${url}/${duplicate.json<{ id: string }>().id}/claim`, headers,
+      payload: { agentId: losingAgentId },
+    });
+    expect(duplicateClaim.statusCode).toBe(409);
+    expect(duplicateClaim.json()).toMatchObject({ error: expect.stringContaining("already working on this intent") });
+
+    const otherChannel = await app.inject({
+      method: "POST", url: `/api/servers/${serverId}/channels`, headers,
+      payload: { name: "further-work", kind: "task" },
+    });
+    expect(otherChannel.statusCode).toBe(201);
+    const otherUrl = `/api/channels/${otherChannel.json<{ id: string }>().id}/tasks`;
+    const other = await app.inject({
+      method: "POST", url: otherUrl, headers, payload: { title: "Cross-check the implementation", intent: "Regression checks" },
+    });
+    expect(other.statusCode).toBe(201);
+    const otherClaimUrl = `${otherUrl}/${other.json<{ id: string }>().id}/claim`;
+    const busyClaim = await app.inject({
+      method: "POST", url: otherClaimUrl, headers, payload: { agentId: winner?.claimedByAgentId },
+    });
+    expect(busyClaim.statusCode).toBe(409);
+    expect(busyClaim.json()).toMatchObject({ error: expect.stringContaining("active task") });
+    expect((await app.inject({
+      method: "POST", url: `${url}/${task.id}/resolve`, headers, payload: { resolution: "done" },
+    })).statusCode).toBe(200);
+    expect((await app.inject({
+      method: "POST", url: otherClaimUrl, headers, payload: { agentId: winner?.claimedByAgentId },
+    })).statusCode).toBe(200);
+    const metrics = await app.inject({ url: `${url}/metrics?days=7`, headers });
+    expect(metrics.statusCode).toBe(200);
+    expect(metrics.json()).toMatchObject({
+      days: 7, posted: 2, open: 1, inProgress: 0, completed: 1, cancelled: 0,
+      meanCompletionSeconds: expect.any(Number),
+      duplicateIntentAttempts: 1, busyAgentAttempts: 0, competingClaimAttempts: 1,
+    });
+    const otherMetrics = await app.inject({ url: `${otherUrl}/metrics`, headers });
+    expect(otherMetrics.json()).toMatchObject({
+      posted: 1, inProgress: 1, completed: 0, meanCompletionSeconds: null,
+      duplicateIntentAttempts: 0, busyAgentAttempts: 1, competingClaimAttempts: 0,
+    });
+    expect((await app.inject({ url: `${url}/metrics?days=15`, headers })).statusCode).toBe(400);
+    expect((await app.inject({ url: `${url}/metrics` })).statusCode).toBe(401);
+  }, 30_000);
+
+  it.each([
+    ["shared intent", "bid"], ["shared agent", "bid"],
+    ["shared intent", "claim"], ["shared agent", "claim"],
+  ] as const)("serializes concurrent assignments with a %s through %s", async (boundary, method) => {
+    const headers = { cookie: `session=${sessionSecret}` };
+    const post = async (url: string, payload: object) => {
+      const response = await app.inject({ method: "POST", url, headers, payload });
+      expect(response.statusCode).toBe(201);
+      return response.json<{ id: string }>().id;
+    };
+    const workspace = await post("/api/servers", { name: boundary });
+    const base = `/api/servers/${workspace}`;
+    const channel = await post(base + "/channels", { name: "queue", kind: "task" });
+    const agent = await post(base + "/agents", { name: "reviewer" });
+    const secondChannel = boundary === "shared agent" ? await post(base + "/channels", { name: "other", kind: "task" }) : channel;
+    const secondAgent = boundary === "shared intent" ? await post(base + "/agents", { name: "writer" }) : agent;
+    const attempts = [];
+    for (const [index, target] of [{ channel, agent }, { channel: secondChannel, agent: secondAgent }].entries()) {
+      const list = `/api/channels/${target.channel}/tasks`;
+      const task = await post(list, { title: "Review " + index, intent: index ? "release   REVIEW" : "Release review" });
+      const bids = `${list}/${task}/bids`;
+      const bid = await post(bids, { agentId: target.agent, plan: "Review changes", deliverable: "Report" });
+      attempts.push({ list, task, bid, bids, agent: target.agent });
+    }
+
+    // Hold both task rows until PostgreSQL confirms the two HTTP requests overlap.
+    const guard = await pool.connect();
+    let assignments;
+    try {
+      await guard.query("BEGIN");
+      await guard.query("SELECT id FROM task_posts WHERE id = ANY($1::uuid[]) FOR UPDATE", [attempts.map(a => a.task)]);
+      assignments = Promise.all(attempts.map(a => method === "bid"
+        ? app.inject({ method: "POST", headers, url: `${a.bids}/${a.bid}/approve` })
+        : app.inject({ method: "POST", headers, url: `${a.list}/${a.task}/claim`, payload: { agentId: a.agent } })));
+      await vi.waitFor(async () => {
+        const blocked = await pool.query("SELECT count(*) FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock'");
+        expect(Number(blocked.rows[0].count)).toBeGreaterThanOrEqual(2);
+      }, { timeout: 5000 });
+    } finally {
+      await guard.query("ROLLBACK");
+      guard.release();
+    }
+    const responses = await assignments;
+    expect(responses.map(response => response.statusCode).sort()).toEqual([200, 409]);
+    for (const [index, attempt] of attempts.entries()) {
+      const won = responses[index]?.statusCode === 200;
+      if (!won) expect(responses[index]?.json().error).toContain(boundary === "shared agent" ? "active task" : "this intent");
+      const approved = won && method === "bid";
+      const tasks = (await app.inject({ url: attempt.list, headers })).json<Array<{ id: string }>>();
+      expect(tasks.find(task => task.id === attempt.task)).toMatchObject({
+        claimedByAgentId: won ? attempt.agent : null, claimedAt: won ? expect.any(String) : null,
+      });
+      const bids = await app.inject({ url: attempt.bids, headers });
+      expect(bids.json()).toEqual([expect.objectContaining({
+        id: attempt.bid, approvedBy: approved ? userId : null, approvedAt: approved ? expect.any(String) : null,
+      })]);
+    }
+  }, 30_000);
+
+  it("requires the task author to approve a teammate's proposed contract", async () => {
+    const authorHeaders = { cookie: `session=${sessionSecret}` };
+    const workspace = await app.inject({
+      method: "POST", url: "/api/servers", headers: authorHeaders, payload: { name: "Bid approvals test" },
+    });
+    expect(workspace.statusCode).toBe(201);
+    const { id: serverId } = workspace.json<{ id: string }>();
+    const channel = await app.inject({
+      method: "POST", url: `/api/servers/${serverId}/channels`, headers: authorHeaders,
+      payload: { name: "contracts", kind: "task" },
+    });
+    const url = `/api/channels/${channel.json<{ id: string }>().id}/tasks`;
+    const posted = await app.inject({
+      method: "POST", url, headers: authorHeaders, payload: { title: "Write a summary" },
+    });
+    expect(posted.statusCode).toBe(201);
+    const { id: taskId } = posted.json<{ id: string }>();
+
+    const [bidder] = await db.insert(users).values({ githubId: "bid-test", handle: "bidder" }).returning();
+    if (!bidder) throw new Error("Could not create a bidder");
+    const secret = randomBytes(32).toString("base64url");
+    const bidderHeaders = { cookie: `session=${secret}` };
+    await db.insert(sessions).values({
+      userId: bidder.id, secretHash: hashSecret(secret), expiresAt: new Date(Date.now() + 60_000),
+    });
+    expect((await app.inject({
+      method: "POST", url: `/api/servers/${serverId}/members`, headers: authorHeaders, payload: { userId: bidder.id },
+    })).statusCode).toBe(201);
+    const bidAgents = await db.insert(agents).values([
+      { name: "first-bidder", role: "Writer", serverId, ownerId: bidder.id },
+      { name: "second-bidder", role: "Writer", serverId, ownerId: bidder.id },
+    ]).returning({ id: agents.id });
+    expect(bidAgents).toHaveLength(2);
+
+    const bidsPath = `${url}/${taskId}/bids`;
+    const [first, second] = await Promise.all(bidAgents.map(({ id: agentId }) => app.inject({
+      method: "POST", url: bidsPath, headers: bidderHeaders,
+      payload: { agentId, plan: "Summarize the source", deliverable: "A short summary", estimatedTokens: 500 },
+    })));
+    expect(first?.statusCode).toBe(201);
+    expect(second?.statusCode).toBe(201);
+    const bids = [first!, second!].map((response) => response.json<{ id: string; agentId: string }>());
+    expect((await app.inject({
+      method: "POST", url: `${url}/${taskId}/claim`, headers: bidderHeaders, payload: { agentId: bids[0]!.agentId },
+    })).statusCode).toBe(403);
+    expect((await app.inject({
+      method: "POST", url: `${bidsPath}/${bids[0]!.id}/approve`, headers: bidderHeaders,
+    })).statusCode).toBe(403);
+
+    const results = await Promise.all(bids.map(({ id }) => app.inject({
+      method: "POST", url: `${bidsPath}/${id}/approve`, headers: authorHeaders,
+    })));
+    expect(results.map(({ statusCode }) => statusCode).sort()).toEqual([200, 409]);
+    const winnerIndex = results.findIndex(({ statusCode }) => statusCode === 200);
+    const winner = bids[winnerIndex]!;
+    expect(results[winnerIndex]?.json()).toMatchObject({ claimedByAgentId: winner.agentId });
+    const listed = await app.inject({ url: bidsPath, headers: authorHeaders });
+    expect(listed.json<Array<{ approvedBy: string | null; id: string }>>().filter(({ approvedBy }) => approvedBy))
+      .toEqual([expect.objectContaining({ id: winner.id, approvedBy: userId })]);
+    expect((await app.inject({
+      method: "POST", url: `${bidsPath}/${winner.id}/approve`, headers: authorHeaders,
+    })).statusCode).toBe(200);
+    const resolvePath = `${url}/${taskId}/resolve`;
+    expect((await app.inject({
+      method: "POST", url: resolvePath, headers: bidderHeaders, payload: { resolution: "cancelled" },
+    })).statusCode).toBe(403);
+    const completed = await app.inject({
+      method: "POST", url: resolvePath, headers: bidderHeaders,
+      payload: { resolution: "done", result: "Shared the completed summary." },
+    });
+    expect(completed.statusCode).toBe(200);
+    expect(completed.json()).toMatchObject({
+      resolution: "done", result: "Shared the completed summary.",
+      resolvedBy: bidder.id, claimedByAgentId: winner.agentId,
+    });
+    expect((await app.inject({
+      method: "POST", url: resolvePath, headers: authorHeaders, payload: { resolution: "cancelled" },
+    })).statusCode).toBe(409);
+
+    const openTask = await app.inject({
+      method: "POST", url, headers: authorHeaders, payload: { title: "Cancel this request" },
+    });
+    expect(openTask.statusCode).toBe(201);
+    const openId = openTask.json<{ id: string }>().id;
+    expect((await app.inject({
+      method: "POST", url: `${url}/${openId}/resolve`, headers: authorHeaders, payload: { resolution: "done" },
+    })).statusCode).toBe(409);
+    const cancelled = await app.inject({
+      method: "POST", url: `${url}/${openId}/resolve`, headers: authorHeaders,
+      payload: { resolution: "cancelled", result: "No longer needed." },
+    });
+    expect(cancelled.statusCode).toBe(200);
+    expect(cancelled.json()).toMatchObject({ resolution: "cancelled", claimedByAgentId: null });
+    expect((await app.inject({
+      method: "POST", url: `${url}/${openId}/bids`, headers: bidderHeaders,
+      payload: { agentId: winner.agentId, plan: "Late work", deliverable: "A late result" },
+    })).statusCode).toBe(409);
   }, 30_000);
 
   it("rotates host tokens and expires hosts that miss heartbeats", async () => {

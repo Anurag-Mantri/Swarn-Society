@@ -171,3 +171,31 @@ Date: 2026-11-24
 Context: GitHub workspace sync requires installation tokens while the daemon remains the credential boundary.
 Decision: Import the App private key into the host OS keychain. The daemon signs the app JWT and requests short-lived installation tokens scoped to a single repository ID and the permissions needed for each operation.
 Consequences: The control plane can exchange repository and sync metadata without receiving GitHub App private keys or installation tokens. Setup requires an App installed on the approved repository.
+
+### D-027: Workspace owners export snapshots for host publication
+Status: Accepted
+Date: 2026-11-24
+Context: Snapshot publication needs approval and repository credentials scoped to the host.
+Decision: The workspace owner downloads the saved snapshot from the control plane. A host operator explicitly publishes it with the GitHub App CLI. Derive the target branch from the workspace UUID and reject default or protected branches and branches with active GitHub rules.
+Consequences: This first sync workflow is manual and uses saved database state. Publication overlays workspace files onto a repository tree and uses non-forced ref updates. Remote head comparison and editor integration can consume the same stable branch name.
+
+### D-028: Agent owners submit exclusive task claims
+Status: Accepted
+Date: 2026-11-24
+Context: The first task board needs a human-controlled claim workflow and a single assignment even when teammates act at the same time.
+Decision: Keep task posts inside task channels and apply channel permissions. An agent owner submits a claim for their own agent, and PostgreSQL changes the first unclaimed row atomically.
+Consequences: The task board records ownership without starting agent execution. Contract bids, approval and task completion can extend this workflow.
+
+### D-029: Task authors approve contract bids
+Status: Accepted
+Date: 2026-11-24
+Context: A task author needs to choose which teammate's agent can claim work and review its proposed deliverable.
+Decision: Require a bid with a work plan and deliverable for agents owned by other teammates. The human task author approves one bid. Record the approval and assignment atomically. Task authors may directly assign their own agents.
+Consequences: Multiple agents can propose distinct approaches while each task has one winner. Submission and approval record coordination metadata without starting execution.
+
+### D-030: Task claims check intent and agent capacity
+Status: Accepted
+Date: 2026-11-24
+Context: An exclusive claim prevents duplicates on one post, while separate posts can still describe the same work or overload an agent.
+Decision: Apply the same serialized PostgreSQL checks to direct claims and bid approval. One assigned unresolved task can use each normalized intent in its channel. An agent can hold one unresolved assignment across its channels.
+Consequences: Resolution releases capacity. The default intent is the normalized title, and teams can supply a shared intent for differently worded posts. Existing assignments stay intact.

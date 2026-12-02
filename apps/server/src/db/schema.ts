@@ -1,6 +1,6 @@
-import { boolean, check, customType, foreignKey, index, integer, jsonb, pgTable, primaryKey, text, timestamp, unique, uuid } from "drizzle-orm/pg-core";
+import { boolean, check, customType, date, foreignKey, index, integer, jsonb, pgTable, primaryKey, text, timestamp, unique, uniqueIndex, uuid } from "drizzle-orm/pg-core";
 import { sql } from "drizzle-orm";
-import type { ChannelKind } from "@swarmroom/protocol";
+import type { ChannelKind, TaskResolution } from "@swarmroom/protocol";
 import { channelPermissions } from "../permissions.js";
 
 export const users = pgTable("users", {
@@ -120,6 +120,59 @@ export const agents = pgTable("agents", {
   tools: jsonb("tools").notNull().default([]),
   visibility: text("visibility").notNull().default("server"),
 });
+
+export const taskPosts = pgTable("task_posts", {
+  id: uuid("id").primaryKey().defaultRandom(),
+  channelId: uuid("channel_id").notNull().references(() => channels.id, { onDelete: "cascade" }),
+  createdBy: uuid("created_by").notNull().references(() => users.id),
+  title: text("title").notNull(),
+  description: text("description").notNull().default(""),
+  intent: text("intent").notNull(),
+  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  claimedAt: timestamp("claimed_at", { withTimezone: true }),
+  claimedByAgentId: uuid("claimed_by_agent_id").references(() => agents.id),
+  resolution: text("resolution").$type<TaskResolution>(),
+  resolvedAt: timestamp("resolved_at", { withTimezone: true }),
+  resolvedBy: uuid("resolved_by").references(() => users.id),
+  result: text("result"),
+}, (table) => [
+  index("task_posts_channel_created_idx").on(table.channelId, table.createdAt),
+  index("task_posts_active_agent_idx").on(table.claimedByAgentId)
+    .where(sql`${table.resolution} is null and ${table.claimedByAgentId} is not null`),
+  index("task_posts_active_intent_idx").on(table.channelId, table.intent)
+    .where(sql`${table.resolution} is null and ${table.claimedByAgentId} is not null`),
+  check("task_posts_claim_fields_match", sql`(${table.claimedAt} is null) = (${table.claimedByAgentId} is null)`),
+  check("task_posts_resolution_valid", sql`${table.resolution} in ('done', 'cancelled')`),
+  check("task_posts_resolution_fields_match", sql`num_nonnulls(${table.resolution}, ${table.resolvedAt}, ${table.resolvedBy}, ${table.result}) in (0, 4)`),
+  check("task_posts_completion_has_claim", sql`${table.resolution} != 'done' or ${table.claimedByAgentId} is not null`),
+]);
+
+export const taskCoordinationDaily = pgTable("task_coordination_daily", {
+  channelId: uuid("channel_id").notNull().references(() => channels.id, { onDelete: "cascade" }),
+  day: date("day").notNull(),
+  duplicateIntentAttempts: integer("duplicate_intent_attempts").notNull().default(0),
+  busyAgentAttempts: integer("busy_agent_attempts").notNull().default(0),
+  competingClaimAttempts: integer("competing_claim_attempts").notNull().default(0),
+}, (table) => [
+  primaryKey({ columns: [table.channelId, table.day] }),
+]);
+
+export const taskBids = pgTable("task_bids", {
+  id: uuid("id").primaryKey().defaultRandom(),
+  taskId: uuid("task_id").notNull().references(() => taskPosts.id, { onDelete: "cascade" }),
+  agentId: uuid("agent_id").notNull().references(() => agents.id),
+  proposedBy: uuid("proposed_by").notNull().references(() => users.id),
+  plan: text("plan").notNull(),
+  deliverable: text("deliverable").notNull(),
+  estimatedTokens: integer("estimated_tokens"),
+  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  approvedAt: timestamp("approved_at", { withTimezone: true }),
+  approvedBy: uuid("approved_by").references(() => users.id),
+}, (table) => [
+  unique("task_bids_task_agent_unique").on(table.taskId, table.agentId),
+  uniqueIndex("task_bids_one_approval").on(table.taskId).where(sql`${table.approvedAt} is not null`),
+  check("task_bids_approval_fields_match", sql`(${table.approvedAt} is null) = (${table.approvedBy} is null)`),
+]);
 
 export const agentHosts = pgTable("agent_hosts", {
   agentId: uuid("agent_id").notNull().references(() => agents.id, { onDelete: "cascade" }),

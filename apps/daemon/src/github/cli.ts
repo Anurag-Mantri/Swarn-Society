@@ -1,11 +1,15 @@
+import { maximumSnapshotBytes, workspaceSnapshotSchema } from "@swarmroom/protocol";
 import { readFile, stat } from "node:fs/promises";
 import { githubId, inspectGitHubInstallation, installationTarget, parseGitHubAppKey } from "./app.js";
+import { getWorkspaceSyncStatus } from "./status.js";
+import { publishWorkspaceSnapshot } from "./snapshot.js";
 import { createGitHubAppKeychain } from "./app-keychain.js";
 
 async function main(): Promise<void> {
-  const [action, appArg, secondArg, thirdArg, ...extra] = process.argv.slice(2);
+  const [action, appArg, secondArg, thirdArg, fileOrWorkspace, checkout, ...extra] = process.argv.slice(2);
   const appId = githubId.safeParse(appArg);
-  if (!appId.success || extra.length) throw new Error("Provide a valid GitHub App ID.");
+  if (!appId.success || extra.length || (checkout && action !== "status") ||
+      (fileOrWorkspace && action !== "publish" && action !== "status")) throw new Error("Provide a valid GitHub App ID.");
   const keychain = await createGitHubAppKeychain(appId.data);
 
   if (action === "key-import" && secondArg && !thirdArg) {
@@ -24,7 +28,7 @@ async function main(): Promise<void> {
     process.stdout.write("GitHub App key removed from the OS keychain.\n");
     return;
   }
-  if (action === "verify") {
+  if (action === "verify" || action === "publish" || action === "status") {
     const target = installationTarget.safeParse({
       appId: appId.data,
       installationId: secondArg,
@@ -33,11 +37,28 @@ async function main(): Promise<void> {
     if (!target.success) throw new Error("Provide valid app, installation, and repository IDs.");
     const pem = keychain.getPassword();
     if (!pem) throw new Error("Import the GitHub App key on this host first.");
-    const repository = await inspectGitHubInstallation(target.data, pem);
-    process.stdout.write(`${JSON.stringify(repository)}\n`);
+    if (action === "verify") {
+      const repository = await inspectGitHubInstallation(target.data, pem);
+      process.stdout.write(`${JSON.stringify(repository)}\n`);
+    } else if (action === "status") {
+      if (!fileOrWorkspace || !checkout) throw new Error("Provide the workspace ID and the local Git checkout.");
+      const status = await getWorkspaceSyncStatus(target.data, pem, fileOrWorkspace, checkout);
+      process.stdout.write(`${JSON.stringify(status)}\n`);
+    } else {
+      const snapshotPath = fileOrWorkspace;
+      const info = snapshotPath ? await stat(snapshotPath).catch(() => null) : null;
+      if (!snapshotPath || !info?.isFile() || info.size > 7 * maximumSnapshotBytes) {
+        throw new Error("Choose a valid Swarmroom snapshot JSON file on this host.");
+      }
+      const value: unknown = await readFile(snapshotPath, "utf8").then(JSON.parse).catch(() => null);
+      const snapshot = workspaceSnapshotSchema.safeParse(value);
+      if (!snapshot.success) throw new Error("The workspace snapshot has invalid, blocked, or oversized files.");
+      const published = await publishWorkspaceSnapshot(target.data, pem, snapshot.data);
+      process.stdout.write(`${JSON.stringify(published)}\n`);
+    }
     return;
   }
-  throw new Error("Use github-app key-import <app-id> <pem-file>, key-delete <app-id>, or verify <app-id> <installation-id> <repository-id>.");
+  throw new Error("Use github-app key-import <app-id> <pem-file>, key-delete <app-id>, or verify <app-id> <installation-id> <repository-id>, publish <app-id> <installation-id> <repository-id> <snapshot.json>, or status <app-id> <installation-id> <repository-id> <workspace-id> <checkout>.");
 }
 
 main().catch((error: unknown) => {

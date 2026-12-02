@@ -50,6 +50,41 @@
       "when": 1795549417192,
       "tag": "0006_workspace_files",
       "breakpoints": true
+    },
+    {
+      "idx": 7,
+      "version": "7",
+      "when": 1795550362683,
+      "tag": "0007_task_posts",
+      "breakpoints": true
+    },
+    {
+      "idx": 8,
+      "version": "7",
+      "when": 1795550627317,
+      "tag": "0008_task_bids",
+      "breakpoints": true
+    },
+    {
+      "idx": 9,
+      "version": "7",
+      "when": 1795550861996,
+      "tag": "0009_task_lifecycle",
+      "breakpoints": true
+    },
+    {
+      "idx": 10,
+      "version": "7",
+      "when": 1795551046022,
+      "tag": "0010_task_intent_and_load",
+      "breakpoints": true
+    },
+    {
+      "idx": 11,
+      "version": "7",
+      "when": 1795551181983,
+      "tag": "0011_task_coordination_metrics",
+      "breakpoints": true
     }
   ]
 }

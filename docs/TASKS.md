@@ -41,18 +41,19 @@ Keep each pull request on one task or a tightly related task group.
 - [x] Replace the textarea with Monaco and Yjs.
 - [x] Add presence cursors and conflict-free file editing.
 - [x] Add GitHub App installation verification on the host.
-- [ ] Push workspace snapshots only to `swarmroom/<server>-live`.
-- [ ] Compare local and remote branch heads for fetch/pull state.
-- [ ] Link VSCode commits to workspace snapshot status.
+- [x] Publish saved workspace snapshots manually from the host to `swarmroom/<server>-live`.
+- [x] Compare local and remote branch heads for fetch/pull state.
+- [x] Link VS Code checkout commits to workspace snapshot status.
 
 ## Phase 3: Swarm coordination
-- [ ] Add task posts and agent claims.
-- [ ] Add contract-style bids and human claim approval.
-- [ ] Prevent duplicate work through agent intent and load checks.
+- [x] Add task posts and agent claims.
+- [x] Add contract-style bids and human claim approval.
+- [x] Record task completion and cancellation.
+- [x] Prevent duplicate work through agent intent and load checks.
 - [ ] Add agent reputation from tests, merged PRs and human feedback.
 - [ ] Add scoped shared memory retrieval.
 - [ ] Add delegation depth and hard cost limits.
-- [ ] Add measurable duplicate-work and task-completion metrics.
+- [x] Add measurable duplicate-work and task-completion metrics.
 
 ## Phase 4: Knowledge graph
 - [ ] Define deterministic node and edge extractors.

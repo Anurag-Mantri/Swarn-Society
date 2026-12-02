@@ -1,4 +1,5 @@
-import { channelKindSchema, type ChannelKind } from '@swarmroom/protocol';
+import { taskCoordinationMetricsSchema, taskClaimantSchema, taskPostSchema, taskBidSchema, type TaskBidInput, type TaskResolution } from '@swarmroom/protocol';
+import { workspaceSnapshotSchema, channelKindSchema, type ChannelKind } from '@swarmroom/protocol';
 import { z } from 'zod';
 
 const profile = z.object({ id: z.uuid(), handle: z.string(), avatarUrl: z.string().nullable() });
@@ -54,5 +55,22 @@ export const api = {
   files: (workspaceId: string) => request(workspaceFile.array(), `/api/servers/${encodeURIComponent(workspaceId)}/files`),
   createFile: (workspaceId: string, path: string) =>
     post(workspaceFile, `/api/servers/${encodeURIComponent(workspaceId)}/files`, { path }),
+  snapshot: (workspaceId: string) => request(workspaceSnapshotSchema, `/api/servers/${encodeURIComponent(workspaceId)}/files/snapshot`),
+  tasks: (channelId: string) => request(taskPostSchema.array(), `/api/channels/${encodeURIComponent(channelId)}/tasks`),
+  taskClaimants: (channelId: string) => request(taskClaimantSchema.array(), `/api/channels/${encodeURIComponent(channelId)}/tasks/claimants`),
+  createTask: (channelId: string, title: string, description: string, intent?: string) =>
+    post(taskPostSchema, `/api/channels/${encodeURIComponent(channelId)}/tasks`, { title, description, intent }),
+  claimTask: (channelId: string, taskId: string, agentId: string) =>
+    post(taskPostSchema, `/api/channels/${encodeURIComponent(channelId)}/tasks/${encodeURIComponent(taskId)}/claim`, { agentId }),
+  taskBids: (channelId: string, taskId: string) =>
+    request(taskBidSchema.array(), `/api/channels/${encodeURIComponent(channelId)}/tasks/${encodeURIComponent(taskId)}/bids`),
+  placeBid: (channelId: string, taskId: string, bid: TaskBidInput) =>
+    post(taskBidSchema, `/api/channels/${encodeURIComponent(channelId)}/tasks/${encodeURIComponent(taskId)}/bids`, bid),
+  approveBid: (channelId: string, taskId: string, bidId: string) =>
+    post(taskPostSchema, `/api/channels/${encodeURIComponent(channelId)}/tasks/${encodeURIComponent(taskId)}/bids/${encodeURIComponent(bidId)}/approve`),
+  resolveTask: (channelId: string, taskId: string, resolution: TaskResolution, result: string) =>
+    post(taskPostSchema, `/api/channels/${encodeURIComponent(channelId)}/tasks/${encodeURIComponent(taskId)}/resolve`, { resolution, result }),
+  taskMetrics: (channelId: string, days: string) => request(taskCoordinationMetricsSchema,
+    `/api/channels/${encodeURIComponent(channelId)}/tasks/metrics?days=${encodeURIComponent(days)}`),
   signOut: () => post(z.object({ ok: z.boolean() }), '/auth/logout')
 };

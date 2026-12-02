@@ -45,6 +45,7 @@ export const test = base.extend<{
     } finally {
       await Promise.all(contexts.map((context) => context.close()));
       if (userIds.length) {
+        await database.query('delete from task_posts where created_by = any($1::uuid[])', [userIds]);
         await database.query('delete from servers where owner_id = any($1::uuid[])', [userIds]);
         await database.query('delete from hosts where owner_id = any($1::uuid[])', [userIds]);
         await database.query('delete from users where id = any($1::uuid[])', [userIds]);
