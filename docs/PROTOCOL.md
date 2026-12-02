@@ -132,3 +132,20 @@ Only a registered host connection can send adapter frames. Sessions are pinned t
 `GET /api/servers/:serverId/audit/export?limit=100&after=<cursor>` downloads a JSON page of task posting, assignment and resolution, extension registrations, and internal credit entries. The caller needs role and member management permissions. Task records also require read access to the source channel.
 
 The response includes `{serverId, events, nextCursor}` with newest events first. Each event contains an ID, timestamp, action, subject ID, and actor or channel ID where applicable. Pass `nextCursor` to retrieve older records. The export contains metadata only. Host task logs remain local to the daemon.
+## Extension manifests and host consent
+
+These HTTP routes require a user session. Path IDs are UUIDs. A manifest record
+contains `id`, `serverId`, `registeredBy`, `slug`, `version`, `manifest`, and
+`createdAt`. An approval record contains `hostId`, `manifestId`, `approvedBy`,
+`capabilities`, and `approvedAt`. Timestamps are ISO 8601 strings.
+
+| Method and path | Request and response |
+|---|---|
+| `GET /api/servers/:serverId/extensions` | Workspace readers receive an array of manifest records. |
+| `POST /api/servers/:serverId/extensions` | Requires agent management. Send a manifest matching `extensionManifestSchema` with its slug, name, version, protocol version, operating systems, resources, capabilities and any required snapshot format. Returns the immutable record with 201. Reusing a workspace slug and version returns 409. |
+| `GET /api/hosts/:hostId/extensions` | The host owner receives an array of current approval records. |
+| `PUT /api/hosts/:hostId/extensions/:manifestId/approval` | The owner of a non-revoked host must have read access to the manifest's workspace. Send `{capabilities}` matching `extensionApprovalSchema` with a nonempty subset of the version's declared capabilities. Returns the saved approval with 200. A subsequent PUT replaces that version's capability set. Undeclared capabilities return 400. |
+| `DELETE /api/hosts/:hostId/extensions/:manifestId/approval` | The host owner revokes that version's approval. Returns 204 with an empty body, including when the approval is already absent. |
+
+Each new manifest version needs its own host approval. The manifest format and
+a complete example are in [Extensions](EXTENSIONS.md).

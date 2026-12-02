@@ -1,8 +1,8 @@
 <script lang="ts">
   import { onMount } from 'svelte';
-  import { errorSchema, initSchema, messageSchema } from '@swarmroom/protocol';
   import KnowledgeOverview from '$lib/KnowledgeOverview.svelte';
   import TaskBoard from '$lib/TaskBoard.svelte';
+  import { errorSchema, initSchema, messageBroadcastSchema, messageSchema } from '@swarmroom/protocol';
   import WorkspaceFiles from '$lib/WorkspaceFiles.svelte';
   import Conversation from '$lib/Conversation.svelte';
   import { api, ApiError, type Channel, type Message, type Profile, type Workspace } from '$lib/api';
@@ -119,10 +119,10 @@
         error = failure.data.message;
         return;
       }
-      if (typeof frame !== 'object' || frame === null || !('t' in frame) || frame.t !== 'msg'
-        || !('channelId' in frame) || frame.channelId !== channelId) return;
-      if ('threadId' in frame && frame.threadId === root?.id) void refreshThread();
-      else if (!('threadId' in frame)) void refreshChannel();
+      const message = messageBroadcastSchema.safeParse(frame);
+      if (!message.success || message.data.channelId !== channelId) return;
+      if (!message.data.threadId) void refreshChannel();
+      else if (message.data.threadId === root?.id) void refreshThread();
     });
     connection.addEventListener('close', (event) => {
       if (socket !== connection || disposed) return;
