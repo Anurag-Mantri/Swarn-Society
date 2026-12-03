@@ -30,7 +30,7 @@ export const knowledgeEventSchema = z.discriminatedUnion("type", [
     type: z.literal("task.assigned"),
     taskId: uuid,
     agentId: uuid,
-    assignedBy: uuid,
+    assignedBy: uuid.optional(),
   }).strict(),
   z.object({
     ...channel,
