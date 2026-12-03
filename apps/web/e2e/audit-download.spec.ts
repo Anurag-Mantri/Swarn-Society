@@ -52,54 +52,47 @@ test('downloads every visible audit page for a delegate with both audit permissi
   expect(raw).not.toContain('Fixture task content');
 });
 
-test('reuses the original credit request after a lost response and refreshes both balances', async ({ signIn }) => {
-  const { page } = await signIn('credit-owner');
-  const { id: serverId } = await write<Identified>(page.request, '/api/servers', { name: 'Credit workspace' });
-  const workspace = `/api/servers/${serverId}`;
-  const credits = `${workspace}/credits`;
-  const { id: agentId } = await write<Identified>(page.request, `${workspace}/agents`, { name: 'Credit test agent' });
-  const { id: hostId } = await write<Identified>(page.request, '/api/hosts', { machine: 'Credit test host' });
-
-  await page.goto('/');
-  await page.getByRole('button', { name: 'Credits', exact: true }).click();
-  await page.getByLabel('Known accounts').selectOption(agentId);
-  await page.getByRole('button', { name: 'View ledger' }).click();
-  await expect(page.getByText('0 credits', { exact: true })).toBeVisible();
-  await page.getByRole('button', { name: 'Issue credits' }).click();
-
-  const captured: unknown[] = [];
-  await page.route(`**${credits}`, async (route) => {
-    captured.push(route.request().postDataJSON());
-    const response = await route.fetch();
-    if (captured.length === 1) {
-      expect(response.status()).toBe(201);
-      await route.abort('connectionreset');
-    } else {
-      expect(response.status()).toBe(200);
-      await route.fulfill({ response });
-    }
+test('stops incomplete audit downloads on errors, cancellation and navigation', async ({ signIn }) => {
+  const { page } = await signIn('audit-errors');
+  const { id } = await write<Identified>(page.request, '/api/servers', { name: 'Exports' });
+  await page.addInitScript(() => {
+    const fetch = window.fetch.bind(window);
+    window.fetch = (input, init) => {
+      if (String(input).includes('/audit/export')) init?.signal?.addEventListener('abort', () => {
+        document.body.dataset.aborted = String(Number(document.body.dataset.aborted ?? 0) + 1);
+      }, { once: true });
+      return fetch(input, init);
+    };
   });
-  const issuance = page.getByRole('form', { name: 'Issue credits' });
-  await issuance.getByLabel('Amount').fill('20');
-  await issuance.getByLabel('Reason').fill('Retry fixture');
-  await issuance.getByRole('button', { name: 'Record credit entry' }).click();
-  await expect(issuance.getByRole('alert')).toContainText('The server did not confirm this entry.');
-  await issuance.getByRole('button', { name: 'Retry credit entry' }).click();
-  await expect(page.getByText('20 credits', { exact: true })).toBeVisible();
-  expect(captured).toHaveLength(2);
-  expect(captured[1]).toEqual(captured[0]);
-  await page.unroute(`**${credits}`);
-
-  await page.getByRole('button', { name: 'Transfer credits' }).click();
-  const transfer = page.getByRole('form', { name: 'Transfer credits' });
-  await transfer.getByLabel('Destination type').selectOption('host');
-  await transfer.getByLabel('Destination account ID').fill(hostId);
-  await transfer.getByLabel('Amount').fill('7');
-  await transfer.getByLabel('Reason').fill('Host allocation fixture');
-  await transfer.getByRole('button', { name: 'Record credit entry' }).click();
-  await expect(page.getByText('13 credits', { exact: true })).toBeVisible();
-  await page.getByLabel('Account type').selectOption('host');
-  await page.getByLabel('Known accounts').selectOption(hostId);
-  await page.getByRole('button', { name: 'View ledger' }).click();
-  await expect(page.getByText('7 credits', { exact: true })).toBeVisible();
+  await page.goto('/');
+  await page.getByRole('button', { name: 'Access', exact: true }).click();
+  const start = page.getByRole('button', { name: 'Download audit JSON' });
+  const path = '**/audit/export?*';
+  const event = { id: 'task.posted:' + id, at: new Date().toISOString(), action: 'task.posted', subjectId: id, actorId: null, channelId: null };
+  let downloads = 0;
+  page.on('download', () => { downloads++; });
+  for (const [payload, error] of [
+    [{ serverId: id, events: [false], nextCursor: null }, 'unexpected response'],
+    [{ serverId: '00000000-0000-4000-8000-000000000001', events: [], nextCursor: null }, 'another workspace'],
+    [{ serverId: id, events: [event], nextCursor: 'repeat' }, 'could not complete'],
+    [{ error: 'Audit unavailable' }, 'Audit unavailable'],
+  ] as const) {
+    await page.route(path, route => route.fulfill({ status: 'error' in payload ? 503 : 200, json: payload }));
+    await start.click();
+    await expect(page.getByRole('alert')).toContainText(error);
+    await page.unroute(path);
+  }
+  for (const action of ['Cancel export', 'Chat']) {
+    let release!: () => void;
+    const gate = new Promise<void>(resolve => { release = resolve; });
+    await page.route(path, async route => { await gate; await route.abort(); });
+    const requested = page.waitForRequest(request => request.url().includes('/audit/export'));
+    await start.click();
+    await requested;
+    await page.getByRole('button', { name: action, exact: true }).click();
+    await expect(page.locator('body')).toHaveAttribute('data-aborted', action === 'Chat' ? '2' : '1');
+    release();
+    await page.unrouteAll({ behavior: 'wait' });
+  }
+  expect(downloads).toBe(0);
 });

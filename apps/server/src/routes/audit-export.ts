@@ -1,4 +1,4 @@
-import type { AuditEvent, AuditPage } from "@swarmroom/protocol";
+import { auditCursorSchema, auditQuerySchema, type AuditEvent, type AuditPage } from "@swarmroom/protocol";
 import { and, eq, sql } from "drizzle-orm";
 import type { FastifyPluginAsync } from "fastify";
 import { z } from "zod";
@@ -9,16 +9,8 @@ import { channels, creditEntries, extensionManifests, taskPosts } from "../db/sc
 import { permissions } from "../permissions.js";
 
 const paramsSchema = z.object({ serverId: z.string().uuid() });
-const cursorSchema = z.object({
-  at: z.string().datetime(),
-  id: z.string().regex(/^[a-z.]+:[a-f0-9-]{36}$/),
-}).strict();
-const querySchema = z.object({
-  after: z.string().max(256).regex(/^[A-Za-z0-9_-]+$/).optional(),
-  limit: z.coerce.number().int().min(1).max(1000).default(100),
-}).strict();
 function decodeCursor(value: string) {
-  try { return cursorSchema.parse(JSON.parse(Buffer.from(value, "base64url").toString("utf8"))); }
+  try { return auditCursorSchema.parse(JSON.parse(Buffer.from(value, "base64url").toString("utf8"))); }
   catch { return null; }
 }
 
@@ -27,7 +19,7 @@ export const auditExportRoutes: FastifyPluginAsync = async (app) => {
     const user = await requireUser(request, reply);
     if (!user) return;
     const params = paramsSchema.safeParse(request.params);
-    const query = querySchema.safeParse(request.query);
+    const query = auditQuerySchema.safeParse(request.query);
     if (!params.success || !query.success) return reply.code(400).send({ error: "Provide a valid workspace ID and export query." });
     const cursor = query.data.after ? decodeCursor(query.data.after) : undefined;
     if (cursor === null) return reply.code(400).send({ error: "Provide a valid audit export cursor." });
@@ -75,9 +67,8 @@ export const auditExportRoutes: FastifyPluginAsync = async (app) => {
     const last = events.at(-1);
     const nextCursor = result.rows.length > events.length && last
       ? Buffer.from(JSON.stringify({ at: last.at, id: last.id })).toString("base64url") : null;
-    const page: AuditPage = { serverId, events, nextCursor };
     return reply.header("Cache-Control", "no-store")
       .header("Content-Disposition", 'attachment; filename="swarmroom-audit.json"')
-      .send(page);
+      .send({ serverId, events, nextCursor } satisfies AuditPage);
   });
 };

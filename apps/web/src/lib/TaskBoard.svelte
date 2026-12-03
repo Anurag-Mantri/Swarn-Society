@@ -143,7 +143,7 @@
       <li>
         <h2>{task.title}</h2>
         {#if task.parentTaskId}
-          <p>Subtask of {tasks.find(({ id }) => id === task.parentTaskId)?.title ?? `task ${task.parentTaskId.slice(0, 8)}`}</p>
+          <p>Subtask of {tasks.find(({ id }) => id === task.parentTaskId)?.title ?? `task ${task.parentTaskId.slice(0, 8)}`} · Depth {task.delegationDepth}</p>
         {/if}
         {#if task.description}<p class="description">{task.description}</p>{/if}
         {#if task.resolution}
@@ -160,7 +160,7 @@
           <p>Open for claims</p>
         {/if}
         {#if !task.resolution}
-          {#if (task.delegationDepth ?? 0) < maximumTaskDelegationDepth &&
+          {#if task.delegationDepth < maximumTaskDelegationDepth &&
             (task.createdBy === currentUser || agents.some(({ id }) => id === task.claimedByAgentId))}
             <button type="button" disabled={busy || loading} onclick={() => delegate(task)}>Delegate subtask</button>
           {/if}
