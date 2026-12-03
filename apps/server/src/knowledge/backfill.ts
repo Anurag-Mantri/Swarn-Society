@@ -1,5 +1,5 @@
 import type { KnowledgeEvent } from "@swarmroom/knowledge-graph";
-import { and, eq, gt, notExists, sql } from "drizzle-orm";
+import { and, eq, exists, gt, notExists, sql } from "drizzle-orm";
 import { z } from "zod";
 import { db } from "../db/index.js";
 import { knowledgeSources } from "../db/knowledge-schema.js";
@@ -35,7 +35,12 @@ async function readMessages(transaction: KnowledgeTransaction, serverId: string,
 }
 
 async function readTasks(transaction: KnowledgeTransaction, serverId: string, after?: string) {
+  const recordedAssignment = transaction.select({ id: knowledgeSources.id }).from(knowledgeSources).where(and(
+    eq(knowledgeSources.serverId, serverId), eq(knowledgeSources.type, "task.assigned"),
+    eq(knowledgeSources.sourceId, sql`${taskPosts.id}::text`),
+  ));
   const rows = await transaction.select({
+    assignmentRecorded: exists(recordedAssignment),
     id: taskPosts.id, channelId: taskPosts.channelId, authorId: taskPosts.createdBy,
     createdAt: taskPosts.createdAt, claimedAt: taskPosts.claimedAt, agentId: taskPosts.claimedByAgentId,
     resolvedAt: taskPosts.resolvedAt, resolvedBy: taskPosts.resolvedBy, resolution: taskPosts.resolution,
@@ -47,10 +52,10 @@ async function readTasks(transaction: KnowledgeTransaction, serverId: string, af
     const events: KnowledgeEvent[] = [{
       ...base, type: "task.posted", occurredAt: row.createdAt.toISOString(), authorId: row.authorId,
     }];
-    if (row.claimedAt && row.agentId) {
+    if (row.claimedAt && row.agentId && !row.assignmentRecorded) {
       events.push({
         ...base, type: "task.assigned", occurredAt: row.claimedAt.toISOString(),
-        agentId: row.agentId, assignedBy: row.authorId,
+        agentId: row.agentId,
       });
     }
     if (row.resolution === "done" && row.agentId && row.resolvedAt && row.resolvedBy) {
