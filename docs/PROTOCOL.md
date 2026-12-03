@@ -117,7 +117,7 @@ Claims and bid approvals both reject assignments when the channel already has an
 
 `GET /api/channels/:channelId/knowledge/extraction-input?messageId=<uuid>` downloads `{serverId, channelId, messageId, excerpt, tasks}`. A workspace role manager with channel read permission may export one message excerpt up to 1,800 characters and up to eight recent task IDs and titles from the same task channel.
 
-`POST /api/channels/:channelId/knowledge/proposals` accepts `{serverId, channelId, messageId, references: [{taskId, confidence}]}`. It allows up to eight unique task IDs in the same task channel and requires the same permissions as export. The confidence is an integer from 0 to 100. The server returns `{inserted}` with 201 for a new import, 200 for an identical retry, or 409 when a stored proposal differs. All imported relationships require human review.
+`POST /api/channels/:channelId/knowledge/proposals` accepts `{serverId, channelId, messageId, references: [{taskId, confidence}]}`. It allows up to eight unique task IDs in the same task channel and requires the same permissions as export. The confidence is an integer from 0 to 100. The server returns `{inserted}` with the integer number of new relationships (0–8) and status 201 for a new import, 200 for an identical retry, or 409 when a stored proposal differs. All imported relationships require human review.
 
 
 ## Host-owned adapter sessions
