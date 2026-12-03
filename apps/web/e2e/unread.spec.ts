@@ -31,6 +31,8 @@ test('counts peer roots, caps badges and updates read cursors only for visible c
   await badge('busy text, 99+ unread messages').click();
   const scroll = page.getByRole('region', { name: 'busy' }).locator('.messages');
   await expect(scroll.locator('article').first()).toBeVisible();
+  await expect.poll(() => scroll.evaluate(e => e.scrollHeight - e.clientHeight)).toBeGreaterThan(100);
+  expect(await getCursor()).toBeUndefined();
   await scroll.evaluate(e => { e.scrollTop = 0; e.dispatchEvent(new Event('scroll')); });
   await page.evaluate(() => { Reflect.deleteProperty(document, 'visibilityState'); document.dispatchEvent(new Event('visibilitychange')); });
   const unread = '**/servers/*/unread';
