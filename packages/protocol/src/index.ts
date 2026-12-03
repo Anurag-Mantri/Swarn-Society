@@ -167,3 +167,4 @@ export * from "./github-receipt.js";
 export * from "./knowledge-proposals.js";
 export * from "./task-reputation.js";
 export * from "./voice.js";
+export { workspaceSsoIdSchema } from "./workspace-sso.js";
