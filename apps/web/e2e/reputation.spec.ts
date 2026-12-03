@@ -19,8 +19,8 @@ test('records peer outcomes, prevents self-review and validates reputation respo
   }
   await page.goto('/');
   const own = page.getByRole('listitem').filter({ hasText: 'Own agent work' });
-  await own.getByText('Review task outcome').click();
-  await expect(own.getByText(/another person's agent/)).toBeVisible();
+  await expect(own.getByText('Completed', { exact: true })).toBeVisible();
+  await expect(own.getByText('Review task outcome')).toHaveCount(0);
   await expect(own.getByRole('button', { name: 'Save task review' })).toHaveCount(0);
   const item = page.getByRole('listitem').filter({ hasText: 'Peer agent work' });
   const path = '**/tasks/*/reputation';
