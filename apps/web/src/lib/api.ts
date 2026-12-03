@@ -63,8 +63,8 @@ export const api = {
   snapshot: (workspaceId: string) => request(workspaceSnapshotSchema, `/api/servers/${encodeURIComponent(workspaceId)}/files/snapshot`),
   tasks: (channelId: string) => request(taskPostSchema.array(), `/api/channels/${encodeURIComponent(channelId)}/tasks`),
   taskClaimants: (channelId: string) => request(taskClaimantSchema.array(), `/api/channels/${encodeURIComponent(channelId)}/tasks/claimants`),
-  createTask: (channelId: string, title: string, description: string, intent?: string) =>
-    post(taskPostSchema, `/api/channels/${encodeURIComponent(channelId)}/tasks`, { title, description, intent }),
+  createTask: (channelId: string, title: string, description: string, intent?: string, parentTaskId?: string) =>
+    post(taskPostSchema, `/api/channels/${encodeURIComponent(channelId)}/tasks`, { title, description, intent, parentTaskId }),
   claimTask: (channelId: string, taskId: string, agentId: string) =>
     post(taskPostSchema, `/api/channels/${encodeURIComponent(channelId)}/tasks/${encodeURIComponent(taskId)}/claim`, { agentId }),
   taskBids: (channelId: string, taskId: string) =>

@@ -100,3 +100,32 @@ test('loads task activity, switches reporting windows and handles invalid counts
   await page.getByLabel('Window').selectOption('90');
   await expect(page.getByRole('alert')).toContainText('unexpected response');
 });
+
+test('delegates subtasks up to the depth limit and handles a stale board', async ({ signIn }) => {
+  const { page } = await signIn('task-delegator');
+  const { tasks } = await taskWorkspace(page);
+  await write(page.request, tasks, { title: 'Level 0' });
+  await page.goto('/');
+  const item = (depth: number) => page.getByRole('listitem').filter({ has: page.getByRole('heading', { name: 'Level ' + depth, exact: true }) });
+  for (let depth = 1; depth <= 3; depth++) {
+    await item(depth - 1).getByRole('button', { name: 'Delegate subtask' }).click();
+    await page.getByLabel('Task title').fill('Level ' + depth);
+    await page.getByRole('button', { name: 'Post subtask' }).click();
+    await expect(item(depth)).toContainText(`Subtask of Level ${depth - 1} · Depth ${depth}`);
+  }
+  await page.reload();
+  await expect(item(3)).toContainText('Depth 3');
+  await expect(item(3).getByRole('button', { name: 'Delegate subtask' })).toHaveCount(0);
+  await page.route('**' + tasks, async route => {
+    if (route.request().method() !== 'GET') return route.continue();
+    const response = await route.fetch();
+    const data = await response.json();
+    for (const task of data) if (task.delegationDepth === 3) task.delegationDepth = 2;
+    await route.fulfill({ json: data });
+  });
+  await page.getByRole('button', { name: 'Refresh', exact: true }).click();
+  await item(3).getByRole('button', { name: 'Delegate subtask' }).click();
+  await page.getByLabel('Task title').fill('Too deep');
+  await page.getByRole('button', { name: 'Post subtask' }).click();
+  await expect(page.getByRole('alert')).toContainText('delegation depth limit');
+});
