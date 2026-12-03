@@ -57,3 +57,34 @@ test('reviews queued relationships and reports stale decisions and invalid queue
   await queue.getByRole('button', { name: 'Refresh queue' }).click();
   await expect(queue.getByRole('alert')).toContainText('unexpected response');
 });
+
+test('imports a commit receipt and handles replay, conflicts and invalid input', async ({ signIn }) => {
+  const { page } = await signIn('receipt-owner');
+  const { id } = await write<{ id: string }>(page.request, '/api/servers', { name: 'Receipt workspace' });
+  const receipt = {
+    serverId: id, repositoryId: '123', branch: `swarmroom/${id}-live`,
+    commitSha: 'a'.repeat(40), committedAt: '2026-01-01T00:00:00Z',
+  };
+  await page.goto('/');
+  await page.getByRole('button', { name: 'Knowledge', exact: true }).click();
+  const form = page.locator('details').filter({ has: page.getByText('Import GitHub commit receipt', { exact: true }) });
+  await form.locator('summary').click();
+  async function upload(value: unknown) {
+    await form.getByLabel('Receipt JSON').setInputFiles({
+      name: 'receipt.json', mimeType: 'application/json', buffer: Buffer.from(JSON.stringify(value)),
+    });
+    await form.getByRole('button', { name: 'Import receipt' }).click();
+  }
+  await upload(receipt);
+  await expect(form.getByRole('status')).toHaveText('Commit receipt imported.');
+  await upload(receipt);
+  await expect(form.getByRole('status')).toHaveText('This commit receipt is already in the workspace.');
+  await upload({ ...receipt, committedAt: '2026-02-01T00:00:00Z' });
+  await expect(form.getByRole('alert')).toContainText('already exists with different metadata');
+  const otherId = '80000000-0000-4000-8000-000000000011';
+  await upload({ ...receipt, serverId: otherId, branch: `swarmroom/${otherId}-live` });
+  await expect(form.getByRole('alert')).toHaveText('Choose a valid receipt for this workspace.');
+  await page.route('**/knowledge/commit-receipts', route => route.fulfill({ json: { sourceId: 'invalid', inserted: 'yes' } }));
+  await upload(receipt);
+  await expect(form.getByRole('alert')).toContainText('unexpected response');
+});
