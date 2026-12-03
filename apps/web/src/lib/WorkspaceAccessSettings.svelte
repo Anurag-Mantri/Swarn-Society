@@ -11,7 +11,10 @@
   const manageMembers = $derived(grants(workspacePermissions.manageMembers));
   const manageRestrictions = $derived(grants(workspacePermissions.manageRoles | workspacePermissions.manageChannels));
   let roles = $state<WorkspaceRole[]>([]);
-  const assignable = $derived(roles.filter(({ name }) => name !== 'Owner'));
+  const assignable = $derived(roles.filter(({ name, permissions }) => name !== 'Owner' && grants(permissions)));
+  const restrictable = $derived(roles.filter(({ name }) => name !== 'Owner'));
+  const defaultRole = $derived(roles.find(({ name }) => name === 'Member'));
+  const canGrantDefault = $derived(Boolean(defaultRole && grants(defaultRole.permissions)));
   let members = $state<WorkspaceMember[]>([]);
   let roleName = $state('');
   let roleMask = $state<number>(workspacePermissions.readMessages);
@@ -65,7 +68,7 @@
   function saveRole(event: SubmitEvent) {
     event.preventDefault();
     return mutate(async () => {
-      const role = await api.createRole(workspaceId, roleName, roleMask);
+      const role = await api.createRole(workspaceId, roleName, roleMask & access.permissions);
       roles = [...roles, role];
       roleName = '';
       roleMask = workspacePermissions.readMessages;
@@ -101,7 +104,7 @@
       [roles, members] = await Promise.all([api.workspaceRoles(workspaceId), manageMembers ? api.workspaceMembers(workspaceId) : []]);
       if (manageRestrictions) {
         channelId = access.channels[0]?.id ?? '';
-        restrictionRole = assignable[0]?.id ?? '';
+        restrictionRole = restrictable[0]?.id ?? '';
         await loadRestrictions();
       }
     });
@@ -119,7 +122,7 @@
       <form onsubmit={saveRole}>
         <label for="role-name">New role name</label>
         <input id="role-name" bind:value={roleName} maxlength="100" required />
-        <PermissionOptions bind:mask={roleMask} label="Granted permissions" disabled={busy} />
+        <PermissionOptions bind:mask={roleMask} label="Granted permissions" disabled={busy} allowedMask={access.permissions} />
         <button type="submit" disabled={busy || !roleName.trim()}>Create role</button>
       </form>
     </section>
@@ -140,15 +143,15 @@
         {#if manageRoles}
           <label for="member-role">Role to grant</label>
           <select id="member-role" bind:value={memberRole} disabled={busy}>
-            <option value="">Default member</option>
+            <option value="" disabled={!canGrantDefault}>Default member</option>
             {#each assignable as role (role.id)}<option value={role.id}>{role.name}</option>{/each}
           </select>
         {/if}
-        <button type="submit" disabled={busy || !memberId.trim()}>Add member or grant role</button>
+        <button type="submit" disabled={busy || !memberId.trim() || (!memberRole && !canGrantDefault)}>Add member or grant role</button>
       </form>
     </section>
   {/if}
-  {#if manageRestrictions && access.channels.length && assignable.length}
+  {#if manageRestrictions && access.channels.length && restrictable.length}
     <section aria-label="Channel restrictions">
       <h2>Channel restrictions</h2>
       <form onsubmit={saveRestriction}>
@@ -158,7 +161,7 @@
         </select>
         <label for="restriction-role">Role to restrict</label>
         <select id="restriction-role" bind:value={restrictionRole} onchange={selectRestrictionRole} disabled={busy}>
-          {#each assignable as role (role.id)}<option value={role.id}>{role.name}</option>{/each}
+          {#each restrictable as role (role.id)}<option value={role.id}>{role.name}</option>{/each}
         </select>
         <PermissionOptions bind:mask={restrictionMask} label="Denied in this channel" disabled={busy || loadedChannel !== channelId} channelOnly />
         <button type="submit" disabled={busy || loadedChannel !== channelId}>Save channel restrictions</button>

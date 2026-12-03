@@ -1,11 +1,12 @@
 <script lang="ts">
   import { workspacePermissions } from '@swarmroom/protocol';
 
-  let { mask = $bindable(), label, disabled = false, channelOnly = false }: {
+  let { mask = $bindable(), label, disabled = false, channelOnly = false, allowedMask }: {
     mask: number;
     label: string;
     disabled?: boolean;
     channelOnly?: boolean;
+    allowedMask?: number;
   } = $props();
 
   const { readMessages, sendMessages, invokeAgents, manageChannels, manageAgents, manageMembers, manageRoles } = workspacePermissions;
@@ -18,11 +19,13 @@
     { bit: manageMembers, name: 'Manage members' },
     { bit: manageRoles, name: 'Manage roles' },
   ];
+  const visible = $derived((channelOnly ? options.slice(0, 3) : options)
+    .filter(({ bit }) => allowedMask === undefined || (allowedMask & bit) === bit));
 </script>
 
 <fieldset {disabled}>
   <legend>{label}</legend>
-  {#each (channelOnly ? options.slice(0, 3) : options) as option (option.bit)}
+  {#each visible as option (option.bit)}
     <label>
       <input type="checkbox" checked={Boolean(mask & option.bit)}
         onchange={(event) => { mask = event.currentTarget.checked ? mask | option.bit : mask & ~option.bit; }} />

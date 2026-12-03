@@ -17,6 +17,7 @@
   let error = $state('');
   let requestId: string | undefined;
   let disposed = false;
+  let revision = 0;
   let timer: ReturnType<typeof setTimeout> | undefined;
   const active = $derived(runs.find(({ status }) => status === 'running'));
   const labels = { running: 'Running', succeeded: 'Succeeded', failed: 'Failed', cancelled: 'Stopped' };
@@ -31,14 +32,19 @@
   async function load() {
     if (loading) return;
     loading = true;
-    try { ({ runs } = await api.taskRuns(channelId, taskId)); }
-    catch (problem) { error = problem instanceof Error ? problem.message : 'Could not load task runs.'; }
+    const current = revision;
+    try {
+      const result = await api.taskRuns(channelId, taskId);
+      if (current === revision) runs = result.runs;
+    }
+    catch (problem) { if (current === revision) error = problem instanceof Error ? problem.message : 'Could not load task runs.'; }
     finally { loading = false; schedule(); }
   }
 
   async function update(operation: () => Promise<void>) {
     if (busy) return;
     busy = true;
+    revision++;
     error = '';
     clearTimeout(timer);
     try { await operation(); }

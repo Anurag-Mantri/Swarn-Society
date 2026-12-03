@@ -25,3 +25,7 @@ export const knowledgeProposalFileSchema = z.object({
 
 export type KnowledgeExtractionInput = z.infer<typeof knowledgeExtractionInputSchema>;
 export type KnowledgeProposalFile = z.infer<typeof knowledgeProposalFileSchema>;
+
+export const knowledgeProposalImportResultSchema = z.object({
+  inserted: z.int().min(0).max(8),
+}).strict();
