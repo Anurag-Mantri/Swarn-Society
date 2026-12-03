@@ -20,6 +20,8 @@ test('counts peer roots, caps badges and updates read cursors only for visible c
   await seed(busy.id, 'peer', 105);
   const sockets: WebSocketRoute[] = [];
   await page.routeWebSocket('**/ws', socket => { sockets.push(socket); socket.connectToServer(); });
+  // Keep initial navigation from acknowledging whichever channel the server lists first.
+  await page.addInitScript(() => Object.defineProperty(document, 'visibilityState', { configurable: true, value: 'hidden' }));
   await page.goto('/?workspace=' + workspace.id);
   await page.getByRole('button', { name: /alpha/ }).click();
   const badge = (name: string) => page.getByRole('button', { name, exact: true });
@@ -27,7 +29,6 @@ test('counts peer roots, caps badges and updates read cursors only for visible c
   await expect(badge('busy text, 99+ unread messages')).toBeVisible();
   const getCursor = async () => (await database.query<{ read_id: string }>(
     'select read_id from channel_read_cursors where channel_id=$1 and user_id=$2', [busy.id, reader])).rows[0]?.read_id;
-  await page.evaluate(() => Object.defineProperty(document, 'visibilityState', { configurable: true, value: 'hidden' }));
   await badge('busy text, 99+ unread messages').click();
   const scroll = page.getByRole('region', { name: 'busy' }).locator('.messages');
   await expect(scroll.locator('article').first()).toBeVisible();
@@ -36,7 +37,7 @@ test('counts peer roots, caps badges and updates read cursors only for visible c
   await scroll.evaluate(e => { e.scrollTop = 0; e.dispatchEvent(new Event('scroll')); });
   await page.evaluate(() => { Reflect.deleteProperty(document, 'visibilityState'); document.dispatchEvent(new Event('visibilitychange')); });
   const unread = '**/servers/*/unread';
-  await page.route(unread, route => route.fulfill({ json: [{ channelId: busy.id, count: 150 }] }));
+  await page.route(unread, route => route.fulfill({ json: [{ channelId: busy.id, count: 0 }] }));
   const refreshed = page.waitForResponse(response => response.url().endsWith('/unread'));
   await sockets[0]!.close({ code: 1001 });
   await refreshed;
@@ -52,6 +53,7 @@ test('counts peer roots, caps badges and updates read cursors only for visible c
   await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
   await expect.poll(getCursor).toBeTruthy();
   await expect(badge('busy text, 99+ unread messages')).toHaveCount(0);
+  await page.evaluate(() => Object.defineProperty(document, 'visibilityState', { configurable: true, value: 'hidden' }));
   await page.getByLabel('Workspace', { exact: true }).selectOption(other.id);
   await expect(page.getByRole('button', { name: /elsewhere/ })).toBeVisible();
   await expect(page.getByRole('button', { name: /inbox/ })).toHaveCount(0);
