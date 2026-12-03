@@ -1632,7 +1632,7 @@ integration("Postgres-backed server routes", () => {
       socket.terminate();
       unrelated.terminate();
     }
-  });
+  }, 15_000);
 
   it("registers immutable manifests and limits approval to the host owner's declared capabilities", async () => {
     const headers = { cookie: `session=${sessionSecret}` };

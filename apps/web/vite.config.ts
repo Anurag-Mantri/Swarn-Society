@@ -6,7 +6,7 @@ import { defineConfig } from 'vite';
 const backend = 'http://127.0.0.1:3000';
 
 export default defineConfig(({ mode }) => ({
-  resolve: { alias: mode === 'browser-test' ? { 'livekit-client': fileURLToPath(new URL('./e2e/mocks/livekit.ts', import.meta.url)) } : {} },
+  resolve: { alias: mode === 'browser-test' ? { 'livekit-client': fileURLToPath(new URL('./e2e/mocks/livekit.ts', import.meta.url)) } : undefined },
   plugins: [sveltekit({ alias: { '$lib': 'src/lib' }, adapter: adapter({ fallback: 'index.html', pages: 'dist', assets: 'dist' }) })],
   server: {
     host: 'localhost',
