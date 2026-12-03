@@ -14,3 +14,8 @@ export const githubCommitReceiptSchema = z.object({
 });
 
 export type GitHubCommitReceipt = z.infer<typeof githubCommitReceiptSchema>;
+
+export const githubCommitImportResultSchema = z.object({
+  sourceId: z.string().regex(/^[a-f0-9]{64}$/),
+  inserted: z.boolean(),
+}).strict();
