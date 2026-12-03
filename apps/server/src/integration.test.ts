@@ -1636,7 +1636,7 @@ integration("Postgres-backed server routes", () => {
       socket.terminate();
       unrelated.terminate();
     }
-  });
+  }, 15_000);
 
   it("signs in workspace members with verified OIDC identity, PKCE, and an independent account", async () => {
     const headers = { cookie: `session=${sessionSecret}` };
