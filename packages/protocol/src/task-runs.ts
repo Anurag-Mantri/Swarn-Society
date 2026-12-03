@@ -26,13 +26,14 @@ export const taskRunResponseSchema = z.object({
 export type TaskRunRequest = z.infer<typeof taskRunRequestSchema>;
 export type TaskRunCancel = z.infer<typeof taskRunCancelSchema>;
 export type TaskRunResponse = z.infer<typeof taskRunResponseSchema>;
-export type TaskRunStatus = "running" | "succeeded" | "failed" | "cancelled";
-export type TaskRun = {
-  id: string;
-  status: TaskRunStatus;
-  requestedBy: string;
-  startedAt: string;
-  finishedAt: string | null;
-  output: string | null;
-  error: string | null;
-};
+const fields = z.object({ id, requestedBy: id, startedAt: z.iso.datetime() });
+const finished = z.iso.datetime();
+export const taskRunSchema = z.discriminatedUnion("status", [
+  fields.extend({ status: z.literal("running"), finishedAt: z.null(), output: z.null(), error: z.null() }),
+  fields.extend({ status: z.literal("succeeded"), finishedAt: finished, output: z.string().min(1).max(8000), error: z.null() }),
+  fields.extend({ status: z.literal("failed"), finishedAt: finished, output: z.null(), error: z.string().min(1).max(1000) }),
+  fields.extend({ status: z.literal("cancelled"), finishedAt: finished, output: z.null(), error: z.null() }),
+]);
+export const taskRunListSchema = z.object({ runs: z.array(taskRunSchema).max(10) });
+export type TaskRun = z.infer<typeof taskRunSchema>;
+export type TaskRunStatus = TaskRun["status"];
