@@ -160,7 +160,7 @@ integration("Postgres-backed server routes", () => {
     try {
       await client.query("begin");
       await client.query("update roles set permissions = $1 where id = $2", [permissions.readMessages, administer.json<{ id: string }>().id]);
-      const pending = createRole("After revocation", permissions.readMessages, delegated);
+      const pending = Promise.resolve(createRole("After revocation", permissions.readMessages, delegated));
       const { rows: [backend] } = await client.query<{ pid: number }>("select pg_backend_pid() as pid");
       await vi.waitFor(async () => {
         const waiting = await pool.query("select 1 from pg_stat_activity where $1 = any(pg_blocking_pids(pid))", [backend!.pid]);
