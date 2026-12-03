@@ -159,3 +159,4 @@ export type { CreditAccount } from "./credits.js";
 export * from "./audit.js";
 export * from "./memory.js";
 export * from "./github-receipt.js";
+export * from "./knowledge-proposals.js";

@@ -1,3 +1,4 @@
+import { knowledgeExtractionInputSchema, knowledgeProposalImportResultSchema, type KnowledgeProposalFile } from '@swarmroom/protocol';
 import { githubCommitImportResultSchema, type GitHubCommitReceipt } from '@swarmroom/protocol';
 import { knowledgeReviewCandidateSchema, savedKnowledgeReviewSchema, type KnowledgeReview } from '@swarmroom/protocol';
 import { memoryNoteSchema, memoryAgentSchema, type MemoryScope } from '@swarmroom/protocol';
@@ -79,6 +80,12 @@ export const api = {
     `/api/servers/${encodeURIComponent(serverId)}/knowledge${channelId ? `?channelId=${encodeURIComponent(channelId)}` : ""}`),
   importCommitReceipt: (serverId: string, receipt: GitHubCommitReceipt) =>
     post(githubCommitImportResultSchema, `/api/servers/${encodeURIComponent(serverId)}/knowledge/commit-receipts`, receipt),
+  extractionInputPath: (channelId: string, messageId: string) =>
+    `/api/channels/${encodeURIComponent(channelId)}/knowledge/extraction-input?messageId=${encodeURIComponent(messageId)}`,
+  extractionInput: (channelId: string, messageId: string) =>
+    request(knowledgeExtractionInputSchema, api.extractionInputPath(channelId, messageId)),
+  importKnowledgeProposal: (proposal: KnowledgeProposalFile) =>
+    post(knowledgeProposalImportResultSchema, `/api/channels/${encodeURIComponent(proposal.channelId)}/knowledge/proposals`, proposal),
   knowledgeReviews: (serverId: string) =>
     request(knowledgeReviewCandidateSchema.array(), `/api/servers/${encodeURIComponent(serverId)}/knowledge/reviews`),
   decideKnowledgeReview: (serverId: string, edgeId: string, review: KnowledgeReview) =>
