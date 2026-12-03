@@ -819,7 +819,7 @@ app.get("/ws", { websocket: true }, (socket: WebSocket, request) => {
         await broadcastChannel(frame.channelId, notification, connection.userId);
 
         if (!await hasChannelPermission(channel, connection.userId, permissions.invokeAgents)) return;
-        for (const agentName of new Set(mentionedAgentNames(frame.text))) {
+        for (const agentName of mentionedAgentNames(frame.text)) {
           const routes = await db.select({
             hostId: agentHosts.hostId, ownerId: hosts.ownerId, tokenHash: hosts.tokenHash, connectionId: hosts.connectionId,
           })
