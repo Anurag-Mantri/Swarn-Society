@@ -27,12 +27,25 @@ async function effectivePermissions(
     .where(and(
       eq(memberRoles.serverId, serverId),
       eq(memberRoles.userId, userId),
-      eq(roles.serverId, serverId),
-      ne(roles.name, "Owner"),
+      eq(roles.serverId, serverId), ne(roles.name, "Owner"),
     ));
   const grants = assignments.reduce((combined, assignment) => combined | assignment.granted, 0);
   const denials = assignments.reduce((combined, assignment) => combined | (assignment.denied ?? 0), 0);
   return grants & ~denials;
+}
+
+// Lock the grant sources until the delegated write commits. A concurrent revocation
+// either finishes first or waits for the already-authorized write.
+export async function lockGrantPermissions(tx: Parameters<Parameters<typeof db.transaction>[0]>[0], serverId: string, userId: string) {
+  const [workspace] = await tx.select({ owner: servers.ownerId }).from(servers).where(eq(servers.id, serverId)).for("share");
+  if (!workspace) return 0;
+  if (workspace.owner === userId) return allPermissions;
+  const rows = await tx.select({ mask: roles.permissions }).from(memberRoles)
+    .innerJoin(members, and(eq(members.serverId, memberRoles.serverId), eq(members.userId, memberRoles.userId)))
+    .innerJoin(roles, and(eq(roles.id, memberRoles.roleId), eq(roles.serverId, memberRoles.serverId)))
+    .where(and(eq(memberRoles.serverId, serverId), eq(memberRoles.userId, userId), ne(roles.name, "Owner")))
+    .for("share");
+  return rows.reduce((mask, row) => mask | row.mask, 0);
 }
 
 export function serverPermissionMask(serverId: string, userId: string) {
