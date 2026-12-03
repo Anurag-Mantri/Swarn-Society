@@ -1,3 +1,4 @@
+import { channel as diagnosticsChannel } from "node:diagnostics_channel";
 import { randomUUID } from "node:crypto";
 import {
   inboundFrameSchema, threadedHostProtocolVersion, type TaskBidRequest, type TaskBidResponse,
@@ -16,7 +17,7 @@ import { closeAdapterSessions, handleAdapterFrame, type AdapterConnection } from
 import { activateHost, deactivateHost } from "../hosts/registration.js";
 import { HostRequestBroker, type HostRequestConnection } from "../hosts/request-broker.js";
 import { threadRootExists } from "../message-threads.js";
-import { storeMessage } from "../messages/storage.js";
+import { mentionedAgentNames, storeMessage } from "../messages/storage.js";
 import { permissions } from "../permissions.js";
 import { hashSecret } from "../security.js";
 
@@ -35,6 +36,7 @@ type UserConnection = {
   echoMessages: boolean;
 };
 
+const frameProcessed = diagnosticsChannel("swarmroom.websocket.frame_processed");
 const hostConnections = new Set<HostConnection>();
 const userConnections = new Set<UserConnection>();
 const voiceBroker = new HostRequestBroker<VoiceTokenRequest, VoiceGrant>(4_000, 32, 256);
@@ -165,6 +167,7 @@ export const realtimeRoutes: FastifyPluginAsync = async (app) => {
     socket.on("close", close);
 
     socket.on("message", (raw) => {
+      let type: string | undefined;
       void (async () => {
         if (Buffer.byteLength(raw.toString()) > 16 * 1024) {
           socket.close(1009, "Chat frame is too large");
@@ -183,6 +186,7 @@ export const realtimeRoutes: FastifyPluginAsync = async (app) => {
           return;
         }
         const frame = parsed.data;
+        type = frame.t;
 
         if (frame.t === "hello" || frame.t === "host") {
           if (connection || authenticating) {
@@ -396,10 +400,7 @@ export const realtimeRoutes: FastifyPluginAsync = async (app) => {
           await broadcastChannel(frame.channelId, notification, connection.userId);
 
           if (!await hasChannelPermission(channel, connection.userId, permissions.invokeAgents)) return;
-          const mentions = [...frame.text.matchAll(/(?:^|\s)@([a-zA-Z0-9_-]+)/g)]
-            .map((match) => match[1])
-            .filter((name): name is string => Boolean(name));
-          for (const agentName of new Set(mentions)) {
+          for (const agentName of mentionedAgentNames(frame.text)) {
             const routes = await db.select({
               hostId: agentHosts.hostId, ownerId: hosts.ownerId, tokenHash: hosts.tokenHash, connectionId: hosts.connectionId,
             })
@@ -484,6 +485,8 @@ export const realtimeRoutes: FastifyPluginAsync = async (app) => {
       })().catch((error: unknown) => {
         app.log.error({ error }, "WebSocket frame handling failed");
         socket.close(1011, "Server error");
+      }).finally(() => {
+        if (frameProcessed.hasSubscribers) frameProcessed.publish(type);
       });
     });
   });
