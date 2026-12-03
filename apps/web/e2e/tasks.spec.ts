@@ -171,3 +171,60 @@ test('requests an agent bid and requires the author to approve it', async ({ sig
   await page.getByRole('button', { name: 'Approve delegate' }).click();
   await expect(page.getByText('Claimed by delegate')).toBeVisible();
 });
+
+test('retries run starts, polls outcomes and ignores a late poll after stopping', async ({ signIn }) => {
+  const { page, id: requestedBy } = await signIn('run-owner');
+  const { tasks } = await taskWorkspace(page);
+  await write(page.request, tasks, { title: 'Execute review' });
+  await page.goto('/');
+  await page.getByRole('button', { name: 'Claim task' }).click();
+  const path = '**/tasks/*/runs';
+  const base = { id: requestedBy, requestedBy, startedAt: new Date().toISOString(), finishedAt: null, error: null, output: null };
+  const running = { ...base, status: 'running' };
+  const cancelled = { ...running, status: 'cancelled', finishedAt: base.startedAt };
+  let list: unknown[] = [];
+  const ids: string[] = [];
+  let late = false;
+  let release!: () => void;
+  const gate = new Promise<void>(resolve => { release = resolve; });
+  await page.route(path, async route => {
+    if (route.request().method() === 'POST') {
+      ids.push(route.request().postDataJSON().requestId);
+      if (ids.length === 1) return route.abort('connectionreset');
+      return route.fulfill({ json: running });
+    }
+    if (late) {
+      await gate;
+      return route.fulfill({ json: { runs: [running] } });
+    }
+    return route.fulfill({ json: { runs: list } });
+  });
+  await page.route(path + '/*/cancel', route => route.fulfill({ json: cancelled }));
+  await page.getByText('Agent runs', { exact: true }).click();
+  const start = page.getByRole('button', { name: 'Run assigned agent' });
+  await start.click();
+  await expect(page.getByRole('alert')).toBeVisible();
+  await start.click();
+  expect(ids).toHaveLength(2);
+  expect(ids[0]).toBe(ids[1]);
+  late = true;
+  await page.waitForRequest(r => r.method() === 'GET' && r.url().endsWith('/runs'));
+  await page.getByRole('button', { name: 'Stop agent run' }).click();
+  await expect(page.getByText('Stopped', { exact: true })).toBeVisible();
+  const delivered = page.waitForResponse(r => r.request().method() === 'GET' && r.url().endsWith('/runs'));
+  late = false;
+  release();
+  await delivered;
+  await expect(start).toBeVisible();
+  list = [{ ...base, status: 'failed', finishedAt: base.startedAt, error: 'Host failed.' }];
+  await start.click();
+  await expect(page.getByText('Host failed.')).toBeVisible();
+  list = [{ ...base, status: 'succeeded', finishedAt: base.startedAt, output: 'Draft from the host' }];
+  await start.click();
+  await page.getByRole('button', { name: 'Use output as completion draft' }).click();
+  await expect(page.getByLabel('Result (optional)')).toHaveValue('Draft from the host');
+  list = [{ ...base, status: 'succeeded', output: null }];
+  await page.reload();
+  await page.getByText('Agent runs', { exact: true }).click();
+  await expect(page.getByRole('alert')).toContainText('unexpected response');
+});
