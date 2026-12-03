@@ -18,12 +18,11 @@ export const memoryWriteSchema = z.object({
 }).strict().refine(scopeMatchesTarget, scopeError);
 
 export type MemoryScope = "workspace" | "channel" | "agent";
-export type MemoryNote = {
-  id: string;
-  scope: MemoryScope;
-  channelId: string | null;
-  agentId: string | null;
-  authorId: string;
-  body: string;
-  createdAt: string;
-};
+export const memoryAgentSchema = z.object({ id: targetId, name: z.string().min(1) });
+const note = z.object({ id: targetId, authorId: targetId, body: z.string().min(1).max(4000), createdAt: z.iso.datetime() });
+export const memoryNoteSchema = z.discriminatedUnion("scope", [
+  note.extend({ scope: z.literal("workspace"), channelId: z.null(), agentId: z.null() }),
+  note.extend({ scope: z.literal("channel"), channelId: targetId, agentId: z.null() }),
+  note.extend({ scope: z.literal("agent"), channelId: z.null(), agentId: targetId }),
+]);
+export type MemoryNote = z.infer<typeof memoryNoteSchema>;
