@@ -57,7 +57,7 @@ if (ssoProviders.size && process.env.NODE_ENV === "production" &&
   throw new Error("Workspace SSO in production requires SESSION_SECRET and an HTTPS callback origin.");
 }
 await app.register(rateLimit, {
-  max: 100,
+  max: config.httpRateLimit,
   timeWindow: "1 minute",
 });
 await app.register(websocket, {

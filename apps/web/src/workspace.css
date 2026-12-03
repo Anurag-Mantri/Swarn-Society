@@ -43,13 +43,13 @@ a.primary { display: inline-block; }
 .account details { flex-basis: 100%; min-width: 0; }
 .account code { overflow-wrap: anywhere; }
 
-.main { display: flex; flex-direction: column; background: var(--surface); min-width: 0; }
+.main { min-height: 0; display: flex; flex-direction: column; background: var(--surface); min-width: 0; }
 .connection { display: flex; gap: .5rem; align-items: center; min-height: 2.75rem; padding: .45rem 1.25rem; color: var(--muted); border-bottom: 1px solid var(--line); font-size: .875rem; }
 .connection span { width: .55rem; height: .55rem; border-radius: 50%; background: #71839a; }
 .connection .live { background: #237763; }
 .connection button { padding: .25rem .5rem; }
 .alert { background: #ffedeb; color: #8b2931; padding: .65rem 1.25rem; }
-.chat-layout { display: grid; flex: 1; min-height: 0; }
+.chat-layout { grid-template-rows: minmax(0, 1fr); display: grid; flex: 1; min-height: 0; }
 .thread-open { grid-template-columns: minmax(0, 1fr) minmax(17rem, .8fr); }
 .thread-open > :last-child { border-left: 1px solid var(--line); }
 .empty-workspace { padding: 2rem 1.25rem; }
