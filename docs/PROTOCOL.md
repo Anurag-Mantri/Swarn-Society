@@ -106,7 +106,14 @@ Claims and bid approvals both reject assignments when the channel already has an
 
 ## Knowledge overview
 
-`GET /api/servers/:serverId/knowledge` returns `{sources, nodes, edges}` for the latest 20 visible sources. An optional `channelId` limits the view to one readable channel. Edges expose the IDs of their visible supporting sources. The automatic view includes only deterministic edges with confidence of at least 90 and no recorded conflict. The route does not return original message text, task results, or file contents.
+`GET /api/servers/:serverId/knowledge` returns `{sources, nodes, edges}` for the latest 20 visible sources. An optional `channelId` limits the view to one readable channel. Edges expose the IDs of their visible supporting sources. The automatic view includes only deterministic edges with confidence of at least 90 and no recorded conflict. Human-approved edges are visible when the reader can access all supporting sources. Rejected edges are suppressed. The route does not return original message text, task results, or file contents.
+
+`GET /api/servers/:serverId/knowledge/reviews` lists up to 25 pending relationships with up to 20 recent evidence records each. Inferred, conflicting, and below-threshold edges require review. A reviewer needs workspace message-read and role-management permissions, readable provenance for both endpoints, and access to every source attached to the edge.
+
+`POST /api/servers/:serverId/knowledge/reviews/:edgeId` records `{decision, reason?}`. The decision is `approved` or `rejected`. The workspace stores the reviewer and timestamp. A decision is final. The same reviewer retrying an identical request receives the existing decision. A different decision or a review of an automatically accepted edge returns 409.
+
+`POST /api/servers/:serverId/knowledge/commit-receipts` accepts `{serverId, repositoryId, branch, commitSha, committedAt}`. The workspace owner submits metadata read by the host-side GitHub CLI. The branch must match the workspace's dedicated snapshot branch. The server records the authenticated reporter and deduplicates by workspace, repository, and commit. It returns `{sourceId, inserted}` (a lowercase 64-character hexadecimal source ID and a boolean) with 201 for a new receipt, 200 for an identical retry, or 409 when the existing source metadata differs.
+
 
 ## Host-owned adapter sessions
 
@@ -120,6 +127,24 @@ Claims and bid approvals both reject assignments when the channel already has an
 | `adapter.ack` | Server reply with `action` and the corresponding record `id` |
 
 Only a registered host connection can send adapter frames. Sessions are pinned to the host connection and require channel send access in the manifest's workspace. Resource and snapshot metadata are validated against the manifest and current host approval. The reported byte length is capped at 32 MiB. These frames carry identifiers and metadata, with no paths, embedded content, credentials, or executable commands.
+
+## Internal credits
+
+`POST /api/servers/:serverId/credits` accepts `{requestId, from?, to, amount, reason}`. Each account is `{kind, id}`, where kind is `agent` or `host`. An omitted source issues credits. A transfer requires a funded source and two eligible accounts in the same workspace. An identical retry by the same actor returns the existing entry. Reusing a request ID for a different operation returns HTTP 409.
+
+`GET /api/servers/:serverId/credits?kind=agent|host&id=<id>` returns the decimal integer balance as a string and up to 100 recent entries. Both routes require agent and member management permissions. Credits are internal and have no payment or redemption path. Provider usage does not change balances.
+
+## Workspace audit export
+
+`GET /api/servers/:serverId/audit/export?limit=100&after=<cursor>` downloads a JSON page of task posting, assignment and resolution, extension registrations, and internal credit entries. The caller needs role and member management permissions. Task records also require read access to the source channel.
+
+The response includes `{serverId, events, nextCursor}` with newest events first. Each event contains an ID, timestamp, action, subject ID, and actor or channel ID where applicable. Pass `nextCursor` to retrieve older records. The export contains metadata only. Host task logs remain local to the daemon.
+
+## Scoped memory
+
+`GET /api/servers/:serverId/memory?scope=workspace|channel|agent&targetId=<id>&q=<query>` searches at most 100 saved notes within exactly one scope. Workspace scope omits the target. Channel scope uses channel read permissions. Agent scope is visible to the agent's owner with workspace read access.
+
+`POST` accepts `{scope, targetId?, body}` and also requires send permission in that scope. `DELETE /api/servers/:serverId/memory/:noteId` removes a note only for its author while they retain write access to its scope. The Memory view searches these explicit notes using PostgreSQL text search. The daemon does not automatically add notes to model requests.
 ## Extension manifests and host consent
 
 These HTTP routes require a user session. Path IDs are UUIDs. A manifest record

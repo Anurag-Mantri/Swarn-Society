@@ -30,7 +30,7 @@ export const knowledgeEventSchema = z.discriminatedUnion("type", [
     type: z.literal("task.assigned"),
     taskId: uuid,
     agentId: uuid,
-    assignedBy: uuid,
+    assignedBy: uuid.optional(),
   }).strict(),
   z.object({
     ...channel,
@@ -58,6 +58,13 @@ export const knowledgeEventSchema = z.discriminatedUnion("type", [
     commitSha: z.string().regex(/^[a-f0-9]{40}$/i).transform((value) => value.toLowerCase()),
     actor,
     fileIds: ids(200),
+  }).strict(),
+  z.object({
+    ...common,
+    type: z.literal("commit.receipt.imported"),
+    repositoryId: z.string().regex(/^[1-9]\d{0,19}$/),
+    commitSha: z.string().regex(/^[a-f0-9]{40}$/i).transform((value) => value.toLowerCase()),
+    reportedBy: uuid,
   }).strict(),
   z.object({
     ...common,

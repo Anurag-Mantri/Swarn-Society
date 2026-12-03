@@ -206,3 +206,24 @@ Date: 2026-11-24
 Context: A workspace needs to request adapter capabilities without granting access to a teammate's computer.
 Decision: A workspace manager registers a structured manifest. The registered host owner approves a subset of its capabilities for that exact version. New versions require fresh approval.
 Consequences: Approval is revocable metadata. An adapter session must validate the same manifest version and grants before it can operate.
+
+### D-032: Internal credits are explicitly issued and transferred
+Status: Accepted
+Date: 2026-11-25
+Context: Teams need a record of allocations between agents and hosts without turning reported token use into billing.
+Decision: Authorized workspace administrators issue and transfer integer credits. Store one immutable entry per operation, serialize writes within a workspace, and derive balances from the entries.
+Consequences: Repeated requests do not create duplicate entries. Transfers cannot overdraw an account. Credits carry no monetary value and do not affect host token budgets.
+
+### D-033: Knowledge reviewers must be able to read the supporting evidence
+Status: Accepted
+Date: 2026-11-25
+Context: Low-confidence, inferred, and conflicting relationships need human judgment. A workspace role can have administrative permissions while being denied access to a channel.
+Decision: Allow people with workspace role-management and message-read permissions to review an edge when they can read provenance for both endpoints and all sources attached to the edge. Record a final decision for the relationship.
+Consequences: A rejected edge stays hidden. An approved edge appears for a reader only when they can read all attached evidence and the selected view includes both endpoints.
+
+### D-034: Workspace owners attest to imported GitHub receipts
+Status: Accepted
+Date: 2026-11-25
+Context: The graph needs commit provenance from private repositories where GitHub access belongs to the host.
+Decision: Have the host CLI read the dedicated snapshot branch with a repository-scoped read token. Import the resulting metadata through the workspace owner's authenticated session. Record the user as the reporter.
+Consequences: The control plane can show commit provenance without requesting the installation token. It trusts the workspace owner's submission and attributes the receipt to that user.

@@ -51,7 +51,7 @@ Keep each pull request on one task or a tightly related task group.
 - [x] Record task completion and cancellation.
 - [x] Prevent duplicate work through agent intent and load checks.
 - [ ] Add agent reputation from tests, merged PRs and human feedback.
-- [ ] Add scoped shared memory retrieval.
+- [x] Add scoped shared memory retrieval.
 - [ ] Add delegation depth and hard cost limits.
 - [x] Add measurable duplicate-work and task-completion metrics.
 
@@ -59,11 +59,12 @@ Keep each pull request on one task or a tightly related task group.
 - [x] Define deterministic node and edge extractors.
 - [x] Add node, edge, source and review tables.
 - [x] Import new message, task, and workspace file events.
-- [ ] Import GitHub commit receipts and backfill historical sources.
+- [x] Backfill historical message and task sources.
+- [x] Import GitHub commit receipts.
 - [x] Store extraction method, confidence and provenance.
 - [x] Add a 90% automatic acceptance threshold and a permission-scoped knowledge view.
-- [ ] Add human approval for low-confidence and conflicting edges.
-- [ ] Rebuild graph state from source events.
+- [x] Add human approval for low-confidence and conflicting edges.
+- [x] Rebuild graph state from source events.
 - [ ] Add AI-assisted extraction behind explicit review.
 - [ ] Evaluate graph precision and recall before broad release.
 
@@ -77,8 +78,9 @@ Keep each pull request on one task or a tightly related task group.
 - [ ] Document a Blender or Photoshop adapter only after a tested integration exists.
 
 ## Phase 6: Cloud and economy
-- [ ] Package the daemon for optional cloud hosts.
-- [ ] Add enterprise SSO and audit exports.
-- [ ] Add the internal agent-host credit ledger.
+- [x] Package the daemon for optional cloud hosts.
+- [ ] Add enterprise SSO.
+- [x] Add workspace audit exports.
+- [x] Add the internal agent-host credit ledger.
 - [x] Add a [free and paid infrastructure guide](INFRASTRUCTURE.md).
 - [ ] Do not implement real-money transfers or a plugin marketplace first.

@@ -1,16 +1,20 @@
+import { workspaceSnapshotBranch } from "@swarmroom/protocol";
 import type { InjectOptions } from "fastify";
 import { randomBytes, randomUUID } from "node:crypto";
 import { channel as diagnosticsChannel } from "node:diagnostics_channel";
 import WebSocket, { type RawData } from "ws";
 import { migrate } from "drizzle-orm/node-postgres/migrator";
-import { and, eq } from "drizzle-orm";
+import { and, eq, sql } from "drizzle-orm";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { app, expireStaleHosts, flushHostStatusUpdates } from "./index.js";
 import { config } from "./config.js";
 import { db, pool } from "./db/index.js";
-import { agentHosts, agentUsage, agents, channels, hosts, members, messages, sessions, users } from "./db/schema.js";
+import { agentHosts, agentUsage, agents, channels, hosts, members, messages, sessions, taskPosts, users } from "./db/schema.js";
 import { knowledgeEdges, knowledgeEdgeSources, knowledgeSources } from "./db/knowledge-schema.js";
-import { storeKnowledgeEvent } from "./knowledge/storage.js";
+import { backfillKnowledgeGraph } from "./knowledge/backfill.js";
+import { rebuildKnowledgeGraph } from "./knowledge/rebuild.js";
+import { recordKnowledgeEvent, storeKnowledgeEvent } from "./knowledge/storage.js";
+import { permissions } from "./permissions.js";
 import { hashSecret } from "./security.js";
 
 // The integration suite drives every scenario against one in-process API.
@@ -330,6 +334,7 @@ integration("Postgres-backed server routes", () => {
     expect(ownerGraph.json()).toMatchObject({
       sources: expect.arrayContaining([expect.objectContaining({ id: hiddenGraphSource.sourceId })]),
     });
+    expect((await inject({ url: `${knowledgeUrl}/reviews`, headers: outsiderHeaders })).statusCode).toBe(403);
     const restrictedGraph = await inject({ url: knowledgeUrl, headers: outsiderHeaders });
     expect(restrictedGraph.statusCode).toBe(200);
     expect(restrictedGraph.json()).toMatchObject({
@@ -1111,6 +1116,76 @@ integration("Postgres-backed server routes", () => {
     await db.update(knowledgeEdges).set({ hasConflict: false, method: "inferred" }).where(eq(knowledgeEdges.id, edgeId));
     expect(await visibleEdges()).not.toContain(edgeId);
 
+    const [removed] = await db.delete(knowledgeEdges).where(and(
+      eq(knowledgeEdges.serverId, serverId), eq(knowledgeEdges.relation, "assigned_by"),
+    )).returning({ id: knowledgeEdges.id });
+    expect(removed).toBeDefined();
+    await expect(rebuildKnowledgeGraph(serverId)).resolves.toEqual({ sourcesReplayed: 2 });
+    expect(await visibleEdges()).toContain(removed!.id);
+    expect(await visibleEdges()).not.toContain(edgeId);
+    const rebuiltEvidence = await db.select().from(knowledgeEdgeSources).where(eq(knowledgeEdgeSources.edgeId, removed!.id));
+    expect(rebuiltEvidence).toHaveLength(2);
+    await expect(rebuildKnowledgeGraph(serverId)).resolves.toEqual({ sourcesReplayed: 2 });
+    expect(await db.select().from(knowledgeEdgeSources).where(eq(knowledgeEdgeSources.edgeId, removed!.id))).toHaveLength(2);
+
+    const reviews = `/api/servers/${serverId}/knowledge/reviews`;
+    const queue = await inject({ url: reviews, headers });
+    expect(queue.statusCode, queue.body).toBe(200);
+    expect(queue.json()).toEqual([expect.objectContaining({
+      id: edgeId, method: "inferred",
+      sources: expect.arrayContaining([expect.objectContaining({ id: first.sourceId })]),
+    })]);
+    const decide = (id: string, decision: "approved" | "rejected", reviewHeaders = headers) => inject({
+      method: "POST", url: `${reviews}/${encodeURIComponent(id)}`, headers: reviewHeaders, payload: { decision },
+    });
+    expect((await decide(removed!.id, "approved")).statusCode).toBe(409);
+
+    const [reviewer] = await db.insert(users).values({ githubId: randomUUID(), handle: "limited-reviewer" }).returning();
+    const reviewerSecret = randomBytes(32).toString("base64url");
+    await db.insert(sessions).values({
+      userId: reviewer!.id, secretHash: hashSecret(reviewerSecret), expiresAt: new Date(Date.now() + 60_000),
+    });
+    const reviewerHeaders = { cookie: `session=${reviewerSecret}` };
+    const createdRole = await inject({
+      method: "POST", url: `/api/servers/${serverId}/roles`, headers,
+      payload: { name: "Reviewer", permissions: permissions.manageRoles | permissions.readMessages },
+    });
+    expect(createdRole.statusCode).toBe(201);
+    const { id: roleId } = createdRole.json<{ id: string }>();
+    expect((await inject({
+      method: "POST", url: `/api/servers/${serverId}/members`, headers, payload: { userId: reviewer!.id, roleId },
+    })).statusCode).toBe(201);
+    const privateChannel = await inject({
+      method: "POST", url: `/api/servers/${serverId}/channels`, headers, payload: { name: "private-knowledge" },
+    });
+    const { id: privateId } = privateChannel.json<{ id: string }>();
+    expect((await inject({
+      method: "PUT", url: `/api/channels/${privateId}/role-restrictions/${roleId}`, headers,
+      payload: { denied: permissions.readMessages },
+    })).statusCode).toBe(200);
+    await storeKnowledgeEvent({ ...event, channelId: privateId, sourceId: "assignment:3" });
+    const limitedQueue = await inject({ url: reviews, headers: reviewerHeaders });
+    expect(limitedQueue.statusCode).toBe(200);
+    expect(limitedQueue.json()).toEqual([]);
+    expect((await decide(edgeId, "approved", reviewerHeaders)).statusCode).toBe(404);
+
+    const approvals = await Promise.all([decide(edgeId, "approved"), decide(edgeId, "approved")]);
+    expect(approvals.map(({ statusCode }) => statusCode).sort()).toEqual([200, 201]);
+    expect(approvals[0]!.json()).toEqual(approvals[1]!.json());
+    expect((await decide(edgeId, "rejected")).statusCode).toBe(409);
+    expect(await visibleEdges()).toContain(edgeId);
+    const limitedGraph = await inject({ url: `/api/servers/${serverId}/knowledge`, headers: reviewerHeaders });
+    expect(limitedGraph.json<{ edges: { id: string }[] }>().edges.map(({ id }) => id)).not.toContain(edgeId);
+
+    await db.update(knowledgeEdges).set({ hasConflict: true }).where(eq(knowledgeEdges.id, removed!.id));
+    expect((await decide(removed!.id, "rejected")).statusCode).toBe(201);
+    await expect(rebuildKnowledgeGraph(serverId)).resolves.toEqual({ sourcesReplayed: 3 });
+    expect(await visibleEdges()).toContain(edgeId);
+    expect(await visibleEdges()).not.toContain(removed!.id);
+    expect((await inject({ url: reviews, headers })).json()).toEqual([]);
+    await db.delete(channels).where(eq(channels.id, privateId));
+
+
     const other = await inject({
       method: "POST", url: "/api/servers", headers, payload: { name: "Separate knowledge workspace" },
     });
@@ -1122,6 +1197,146 @@ integration("Postgres-backed server routes", () => {
     expect(await db.select().from(knowledgeSources).where(eq(knowledgeSources.serverId, serverId))).toHaveLength(0);
     expect(await db.select().from(knowledgeEdgeSources).where(eq(knowledgeEdgeSources.edgeId, edges[0]!.id))).toHaveLength(0);
   }, 30_000);
+
+  it("backfills historical sources in batches without reading content or crossing workspaces", async () => {
+    const headers = { cookie: `session=${sessionSecret}` };
+    const workspace = await inject({
+      method: "POST", url: "/api/servers", headers, payload: { name: "Historical workspace" },
+    });
+    const { id: serverId } = workspace.json<{ id: string }>();
+    const channel = await inject({
+      method: "POST", url: `/api/servers/${serverId}/channels`, headers, payload: { name: "history", kind: "task" },
+    });
+    const { id: channelId } = channel.json<{ id: string }>();
+    const [claimant] = await db.insert(users).values({ githubId: "legacy-claimant", handle: "claimant" }).returning();
+    const [agent] = await db.insert(agents).values({
+      serverId, ownerId: claimant!.id, name: "Renamed agent", role: "Review",
+    }).returning();
+    const [historicalTask] = await db.insert(taskPosts).values({
+      channelId, createdBy: userId, title: "Sensitive title", intent: "sensitive intent",
+      claimedByAgentId: agent!.id, claimedAt: new Date(), resolution: "done",
+      resolvedAt: new Date(), resolvedBy: userId, result: "Sensitive result",
+    }).returning();
+    const liveTask = await inject({
+      method: "POST", url: `/api/channels/${channelId}/tasks`, headers, payload: { title: "Live task" },
+    });
+    const liveAgent = await inject({ method: "POST", url: `/api/servers/${serverId}/agents`,
+      headers, payload: { name: "live-reviewer" } });
+    expect((await inject({ method: "POST", url: `/api/channels/${channelId}/tasks/${liveTask.json().id}/claim`,
+      headers, payload: { agentId: liveAgent.json().id } })).statusCode).toBe(200);
+    const [legacy] = await db.insert(messages).values({
+      channelId, authorKind: "agent", authorId: "Old agent name", body: "Sensitive message",
+    }).returning();
+    await db.insert(messages).values(Array.from({ length: 250 }, () => ({
+      channelId, authorKind: "user", authorId: userId, body: "Sensitive message",
+    })));
+
+    const other = await inject({ method: "POST", url: "/api/servers", headers, payload: { name: "Other workspace" } });
+    const otherId = other.json<{ id: string }>().id;
+    const otherChannel = await inject({
+      method: "POST", url: `/api/servers/${otherId}/channels`, headers, payload: { name: "other" },
+    });
+    await db.insert(messages).values({
+      channelId: otherChannel.json<{ id: string }>().id, authorKind: "user", authorId: userId, body: "Other content",
+    });
+
+    await expect(backfillKnowledgeGraph(serverId.toUpperCase())).resolves.toEqual({ messagesImported: 251, taskEventsImported: 3 });
+    await expect(backfillKnowledgeGraph(serverId)).resolves.toEqual({ messagesImported: 0, taskEventsImported: 0 });
+    const sources = await db.select().from(knowledgeSources).where(eq(knowledgeSources.serverId, serverId));
+    expect(sources).toHaveLength(256);
+    const historical = sources.find(row => row.type === "task.assigned" && row.sourceId === historicalTask!.id)!;
+    expect(historical.event).not.toHaveProperty("assignedBy");
+    expect(sources.find(row => row.type === "task.assigned" && row.sourceId === liveTask.json().id)?.event)
+      .toMatchObject({ assignedBy: userId, agentId: liveAgent.json().id });
+    const facts = await db.select({ relation: knowledgeEdges.relation }).from(knowledgeEdgeSources)
+      .innerJoin(knowledgeEdges, eq(knowledgeEdges.id, knowledgeEdgeSources.edgeId)).where(eq(knowledgeEdgeSources.sourceId, historical.id));
+    expect(facts).toContainEqual({ relation: "assigned_to" });
+    expect(facts).not.toContainEqual({ relation: "assigned_by" });
+    expect(sources.filter(({ sourceId }) => sourceId === historicalTask!.id).map(({ type }) => type).sort())
+      .toEqual(["task.assigned", "task.completed", "task.posted"]);
+    expect(sources.find(({ sourceId }) => sourceId === legacy!.id)?.event).not.toHaveProperty("author");
+    expect(JSON.stringify(sources)).not.toContain("Sensitive");
+    expect(await db.select().from(knowledgeSources).where(eq(knowledgeSources.serverId, otherId))).toHaveLength(0);
+  }, 30_000);
+  it("waits for a live graph writer and rolls back repairs on a later invalid source", async () => {
+    const headers = { cookie: `session=${sessionSecret}` };
+    const workspace = await inject({ method: "POST", url: "/api/servers", headers, payload: { name: "Repair ordering" } });
+    const serverId: string = workspace.json().id;
+    const event = { type: "file.changed", serverId, sourceId: randomUUID(), fileId: randomUUID(),
+      actor: { kind: "person", id: userId }, occurredAt: new Date().toISOString() } as const;
+    await storeKnowledgeEvent(event);
+    let rebuild: ReturnType<typeof rebuildKnowledgeGraph> | undefined;
+    const live = await db.transaction(async tx => {
+      const inserted = await recordKnowledgeEvent(tx, { ...event, fileId: randomUUID(), sourceId: randomUUID() });
+      const { rows: [writer] } = await tx.execute<{ pid: number }>(sql`select pg_backend_pid() as pid`);
+      rebuild = rebuildKnowledgeGraph(serverId);
+      await vi.waitFor(async () => {
+        const blocked = await pool.query(
+          "select 1 from pg_stat_activity where wait_event = 'advisory' and $1 = any(pg_blocking_pids(pid))", [writer!.pid]);
+        expect(blocked.rowCount).toBe(1);
+      });
+      return inserted;
+    });
+    expect(await rebuild).toEqual({ sourcesReplayed: 2 });
+    const snapshot = async () => {
+      const tables = ["knowledge_sources", "knowledge_nodes", "knowledge_edges", "knowledge_node_sources", "knowledge_edge_sources"];
+      return Promise.all(tables.map(async table => (await pool.query(
+        `select to_jsonb(t) as value from ${table} t where server_id = $1 order by to_jsonb(t)`, [serverId])).rows));
+    };
+    const intact = await snapshot();
+    for (const rows of intact) expect(rows.length).toBeGreaterThan(0);
+    expect(intact[0]?.some(row => row.value.id === live.sourceId)).toBe(true);
+    for (const evidence of intact.slice(3)) expect(evidence.some(row => row.value.source_id === live.sourceId)).toBe(true);
+
+    const sources = await db.select().from(knowledgeSources).where(eq(knowledgeSources.serverId, serverId)).orderBy(knowledgeSources.id);
+    await db.delete(knowledgeEdgeSources).where(eq(knowledgeEdgeSources.sourceId, sources[0]!.id));
+    // First source will restore its missing links before the second source fails its identity check.
+    await db.update(knowledgeSources).set({ event: { ...event, sourceId: "inconsistent" } })
+      .where(eq(knowledgeSources.id, sources[1]!.id));
+    const before = await snapshot();
+    await expect(rebuildKnowledgeGraph(serverId)).rejects.toThrow("metadata check");
+    expect(await snapshot()).toEqual(before);
+  });
+
+  it("accepts scoped GitHub receipts from the workspace owner and records the reporter", async () => {
+    const headers = { cookie: `session=${sessionSecret}` };
+    const workspace = await inject({
+      method: "POST", url: "/api/servers", headers, payload: { name: "Receipt workspace" },
+    });
+    const { id: serverId } = workspace.json<{ id: string }>();
+    const url = `/api/servers/${serverId}/knowledge/commit-receipts`;
+    const receipt = {
+      serverId, branch: workspaceSnapshotBranch(serverId), repositoryId: "42",
+      commitSha: "a".repeat(40), committedAt: "2026-11-25T10:00:00Z",
+    };
+    const [outsider] = await db.insert(users).values({ githubId: randomUUID(), handle: "receipt-outsider" }).returning();
+    const outsiderSecret = randomBytes(32).toString("base64url");
+    await db.insert(sessions).values({
+      userId: outsider!.id, secretHash: hashSecret(outsiderSecret), expiresAt: new Date(Date.now() + 60_000),
+    });
+    await db.insert(members).values({ serverId, userId: outsider!.id });
+    expect((await inject({
+      method: "POST", url, headers: { cookie: `session=${outsiderSecret}` }, payload: receipt,
+    })).statusCode).toBe(403);
+
+    const send = (payload: object) => inject({ method: "POST", url, headers, payload });
+    expect((await send({ ...receipt, branch: "main" })).statusCode).toBe(400);
+    expect((await send({ ...receipt, files: [] })).statusCode).toBe(400);
+    const otherId = randomUUID();
+    expect((await send({ ...receipt, serverId: otherId, branch: workspaceSnapshotBranch(otherId) })).statusCode).toBe(400);
+    const created = await send(receipt);
+    expect(created.statusCode, created.body).toBe(201);
+    const replayed = await send({ ...receipt, commitSha: receipt.commitSha.toUpperCase(), committedAt: "2026-11-25T09:00:00-01:00" });
+    expect(replayed.statusCode).toBe(200);
+    const { sourceId } = created.json<{ sourceId: string }>();
+    expect(replayed.json()).toEqual({ sourceId, inserted: false });
+    expect((await send({ ...receipt, committedAt: "2026-11-25T11:00:00Z" })).statusCode).toBe(409);
+    const [source] = await db.select().from(knowledgeSources).where(eq(knowledgeSources.id, sourceId));
+    expect(source?.event).toMatchObject({ type: "commit.receipt.imported", reportedBy: userId });
+    const graph = await inject({ url: `/api/servers/${serverId}/knowledge`, headers });
+    expect(graph.json<{ edges: { relation: string }[] }>().edges.map(({ relation }) => relation).sort())
+      .toEqual(["in_repository", "in_server", "reported_commit"]);
+  });
 
   it("registers immutable manifests and limits approval to the host owner's declared capabilities", async () => {
     const headers = { cookie: `session=${sessionSecret}` };
@@ -1178,6 +1393,159 @@ integration("Postgres-backed server routes", () => {
     expect((await inject({ url: approvalsPath, headers })).json()).toHaveLength(1);
     expect((await inject({ method: "DELETE", url: approvalPath, headers })).statusCode).toBe(204);
     expect((await inject({ url: approvalsPath, headers })).json()).toEqual([]);
+  }, 30_000);
+
+  it("moves internal credits once per request and prevents concurrent overspending", async () => {
+    const headers = { cookie: `session=${sessionSecret}` };
+    const workspace = await inject({ method: "POST", url: "/api/servers", headers, payload: { name: "Credit ledger test" } });
+    expect(workspace.statusCode).toBe(201);
+    const { id: serverId } = workspace.json<{ id: string }>();
+    const agent = await inject({
+      method: "POST", url: `/api/servers/${serverId}/agents`, headers, payload: { name: "credit-agent" },
+    });
+    const host = await inject({ method: "POST", url: "/api/hosts", headers, payload: { machine: "credit host" } });
+    expect(agent.statusCode).toBe(201);
+    expect(host.statusCode).toBe(201);
+    const agentAccount = { kind: "agent", id: agent.json<{ id: string }>().id };
+    const hostAccount = { kind: "host", id: host.json<{ id: string }>().id };
+    const url = `/api/servers/${serverId}/credits`;
+    const grant = { requestId: randomUUID(), to: agentAccount, amount: 10, reason: "Pilot allocation" };
+    expect((await inject({ method: "POST", url, payload: grant })).statusCode).toBe(401);
+    const inserted = await inject({ method: "POST", url, headers, payload: grant });
+    expect(inserted.statusCode).toBe(201);
+    const replay = await inject({ method: "POST", url, headers, payload: grant });
+    expect(replay.statusCode).toBe(200);
+    expect(replay.json()).toEqual(inserted.json());
+    expect((await inject({ method: "POST", url, headers, payload: { ...grant, amount: 11 } })).statusCode).toBe(409);
+    expect((await inject({
+      method: "POST", url, headers, payload: { ...grant, requestId: randomUUID(), to: { kind: "host", id: randomUUID() } },
+    })).statusCode).toBe(404);
+
+    const transfers = await Promise.all([randomUUID(), randomUUID()].map((requestId) => inject({
+      method: "POST", url, headers, payload: { requestId, from: agentAccount, to: hostAccount, amount: 7, reason: "Host allocation" },
+    })));
+    expect(transfers.map(({ statusCode }) => statusCode).sort()).toEqual([201, 409]);
+    const agentLedger = await inject({ url: `${url}?kind=agent&id=${agentAccount.id}`, headers });
+    const hostLedger = await inject({ url: `${url}?kind=host&id=${hostAccount.id}`, headers });
+    expect(agentLedger.json()).toMatchObject({ balance: "3", entries: expect.any(Array) });
+    expect(hostLedger.json()).toMatchObject({ balance: "7", entries: expect.any(Array) });
+    expect(agentLedger.json<{ entries: unknown[] }>().entries).toHaveLength(2);
+    expect(hostLedger.json<{ entries: unknown[] }>().entries).toHaveLength(1);
+    const audit = `/api/servers/${serverId}/audit/export`;
+    expect((await inject({ url: audit })).statusCode).toBe(401);
+    expect((await inject({ url: `${audit}?after=broken`, headers })).statusCode).toBe(400);
+    const first = await inject({ url: `${audit}?limit=1`, headers });
+    expect(first.statusCode).toBe(200);
+    expect(first.headers["cache-control"]).toBe("no-store");
+    const page = first.json<{ events: { action: string }[]; nextCursor: string }>();
+    expect(page.events).toEqual([expect.objectContaining({ action: "credit.transferred" })]);
+    expect(page.nextCursor).toBeTruthy();
+    const next = await inject({ url: `${audit}?limit=1&after=${page.nextCursor}`, headers });
+    expect(next.statusCode).toBe(200);
+    expect(next.json()).toMatchObject({ events: [expect.objectContaining({ action: "credit.issued" })], nextCursor: null });
+    expect(first.body + next.body).not.toContain("Pilot allocation");
+    const channel = await inject({
+      method: "POST", url: `/api/servers/${serverId}/channels`, headers, payload: { name: "private", kind: "task" },
+    });
+    const { id: channelId } = channel.json<{ id: string }>();
+    const task = await inject({
+      method: "POST", url: `/api/channels/${channelId}/tasks`, headers, payload: { title: "Private audit fixture" },
+    });
+    expect(task.statusCode).toBe(201);
+    const [auditor] = await db.insert(users).values({ githubId: "audit-reader-test", handle: "auditor" }).returning();
+    if (!auditor) throw new Error("Could not create auditor");
+    const auditSecret = randomBytes(32).toString("base64url");
+    await db.insert(sessions).values({
+      userId: auditor.id, secretHash: hashSecret(auditSecret), expiresAt: new Date(Date.now() + 60_000),
+    });
+    const auditorHeaders = { cookie: `session=${auditSecret}` };
+    expect((await inject({ url: audit, headers: auditorHeaders })).statusCode).toBe(403);
+    const role = await inject({
+      method: "POST", url: `/api/servers/${serverId}/roles`, headers,
+      payload: { name: "Auditor", permissions: permissions.manageRoles | permissions.manageMembers | permissions.readMessages },
+    });
+    expect(role.statusCode).toBe(201);
+    const { id: roleId } = role.json<{ id: string }>();
+    expect((await inject({
+      method: "POST", url: `/api/servers/${serverId}/members`, headers, payload: { userId: auditor.id, roleId },
+    })).statusCode).toBe(201);
+    const visible = await inject({ url: audit, headers: auditorHeaders });
+    expect(visible.json<{ events: unknown[] }>().events).toContainEqual(expect.objectContaining({ action: "task.posted", channelId }));
+    expect((await inject({
+      method: "PUT", url: `/api/channels/${channelId}/role-restrictions/${roleId}`,
+      headers, payload: { denied: permissions.readMessages },
+    })).statusCode).toBe(200);
+    const restricted = await inject({ url: audit, headers: auditorHeaders });
+    expect(restricted.statusCode).toBe(200);
+    expect(restricted.json<{ events: unknown[] }>().events).toHaveLength(2);
+    expect(restricted.body).not.toContain(channelId);
+
+
+  }, 30_000);
+
+  it("searches memory within the selected scope without exposing private channel or agent notes", async () => {
+    const headers = { cookie: `session=${sessionSecret}` };
+    const created = await inject({ method: "POST", url: "/api/servers", headers, payload: { name: "Memory fixture" } });
+    expect(created.statusCode).toBe(201);
+    const { id: serverId } = created.json<{ id: string }>();
+    const channel = await inject({
+      method: "POST", url: `/api/servers/${serverId}/channels`, headers, payload: { name: "private" },
+    });
+    const agent = await inject({
+      method: "POST", url: `/api/servers/${serverId}/agents`, headers, payload: { name: "memory-agent" },
+    });
+    const channelId = channel.json<{ id: string }>().id;
+    const agentId = agent.json<{ id: string }>().id;
+    const url = `/api/servers/${serverId}/memory`;
+    const [teammate] = await db.insert(users).values({ githubId: "memory-reader", handle: "memory-reader" }).returning();
+    if (!teammate) throw new Error("Could not create memory reader");
+    const secret = randomBytes(32).toString("base64url");
+    await db.insert(sessions).values({
+      userId: teammate.id, secretHash: hashSecret(secret), expiresAt: new Date(Date.now() + 60_000),
+    });
+    const teammateHeaders = { cookie: `session=${secret}` };
+    const role = await inject({
+      method: "POST", url: `/api/servers/${serverId}/roles`, headers,
+      payload: { name: "Memory writer", permissions: permissions.readMessages | permissions.sendMessages },
+    });
+    const { id: roleId } = role.json<{ id: string }>();
+    expect((await inject({
+      method: "POST", url: `/api/servers/${serverId}/members`, headers, payload: { userId: teammate.id, roleId },
+    })).statusCode).toBe(201);
+    expect((await inject({
+      method: "PUT", url: `/api/channels/${channelId}/role-restrictions/${roleId}`,
+      headers, payload: { denied: permissions.readMessages },
+    })).statusCode).toBe(200);
+    const note = await inject({ method: "POST", url, headers, payload: { scope: "workspace", body: "Release checklist" } });
+    expect(note.statusCode).toBe(201);
+    for (const [scope, targetId] of [["channel", channelId], ["agent", agentId]]) {
+      expect((await inject({
+        method: "POST", url, headers, payload: { scope, targetId, body: "Release private note" },
+      })).statusCode).toBe(201);
+      expect((await inject({ url: `${url}?scope=${scope}&targetId=${targetId}&q=release`, headers })).json()).toHaveLength(1);
+      expect((await inject({ url: `${url}?scope=${scope}&targetId=${targetId}`, headers: teammateHeaders })).statusCode).toBe(403);
+    }
+    expect((await inject({ url: `${url}?scope=workspace&q=release`, headers: teammateHeaders })).json())
+      .toEqual([expect.objectContaining({ body: "Release checklist" })]);
+    expect((await inject({ url: `${url}?scope=workspace&q=unmatched`, headers })).json()).toEqual([]);
+    const notePath = `${url}/${note.json<{ id: string }>().id}`;
+    expect((await inject({ method: "DELETE", url: notePath, headers: teammateHeaders })).statusCode).toBe(404);
+    expect((await inject({ method: "DELETE", url: notePath, headers })).statusCode).toBe(204);
+    expect((await inject({ url: `${url}?scope=workspace`, headers })).json()).toEqual([]);
+    const restrict = (denied: number) => inject({ method: "PUT", url: `/api/channels/${channelId}/role-restrictions/${roleId}`,
+      headers, payload: { denied } });
+    expect((await restrict(0)).statusCode).toBe(200);
+    for (const scope of ["channel", "workspace"]) {
+      const saved = await inject({ method: "POST", url, headers: teammateHeaders,
+        payload: { scope, ...(scope === "channel" && { targetId: channelId }), body: "Retained note" } });
+      expect(saved.statusCode).toBe(201);
+      if (scope === "channel") expect((await restrict(permissions.sendMessages)).statusCode).toBe(200);
+      else await db.delete(members).where(and(eq(members.serverId, serverId), eq(members.userId, teammate.id)));
+      expect((await inject({ method: "DELETE", url: `${url}/${saved.json().id}`, headers: teammateHeaders })).statusCode).toBe(403);
+      const search = scope === "channel" ? `scope=channel&targetId=${channelId}` : "scope=workspace";
+      const retained = await inject({ url: `${url}?${search}`, headers });
+      expect(retained.json()).toContainEqual(expect.objectContaining({ id: saved.json().id }));
+    }
   }, 30_000);
 
   it("rotates host tokens and expires hosts that miss heartbeats", async () => {

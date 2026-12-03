@@ -64,3 +64,33 @@ Never send API keys or environment variable values into graph extraction.
 3. Add a review queue for low-confidence edges.
 4. Add AI-assisted extraction for free-text sources.
 5. Add timeline and impact queries after the graph is accurate.
+
+## Rebuild a workspace
+
+With the control plane's database configuration and a compiled server, run:
+
+```sh
+pnpm --filter @swarmroom/server knowledge:rebuild <workspace-uuid>
+```
+
+The operator command replays one workspace's stored structured events in a single transaction. It repairs missing facts and deterministic provenance links, removes unsupported derived facts when no review refers to them, and leaves inferred relationships and review records in place. The rebuild serializes with live graph writes for that workspace. On a large workspace, schedule it when write traffic is low.
+
+## Backfill historical messages and tasks
+
+With the control plane's database configuration and a compiled server, run:
+
+```sh
+pnpm --filter @swarmroom/server knowledge:backfill <workspace-uuid>
+```
+
+The operator command adds sources for existing messages, task posts, assignments, and completions in one workspace. It reads metadata in batches and reports the number of new sources. Repeating the command preserves existing sources. Backfilled assignments link the recorded agent to the task. Historical task rows did not record who assigned it, so only an existing live assignment event can establish the assigner. Legacy message records carry agent display names, so the backfill omits agent authorship when no immutable agent ID was recorded. Historical files have no per-change actor or timestamp, so the backfill leaves their history empty. New changes continue to be recorded as they occur.
+
+## Import a GitHub snapshot commit receipt
+
+After publishing a workspace snapshot, run on the host with the GitHub App key in its OS keychain.
+
+```sh
+pnpm --filter @swarmroom/daemon exec tsx src/github/cli.ts receipt <app-id> <installation-id> <repository-id> <workspace-uuid> > receipt.json
+```
+
+The command reads the workspace snapshot branch head using a repository-scoped installation token. The workspace owner imports the JSON from the Knowledge view. The graph records the owner as the person who reported the receipt. The control plane trusts that owner's attestation. GitHub credentials, file content, and Git author email stay out of the receipt.

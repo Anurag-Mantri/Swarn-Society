@@ -262,3 +262,44 @@ export const agentUsage = pgTable("agent_usage", {
   index("agent_usage_agent_at_idx").on(table.agentId, table.reportedAt),
   check("agent_usage_token_counts_valid", sql`${table.tokensIn} BETWEEN 0 AND 10000000 AND ${table.tokensOut} BETWEEN 0 AND 10000000`),
 ]);
+
+export const creditEntries = pgTable("credit_entries", {
+  id: uuid("id").primaryKey().defaultRandom(),
+  serverId: uuid("server_id").notNull().references(() => servers.id, { onDelete: "cascade" }),
+  requestId: uuid("request_id").notNull(),
+  actorId: uuid("actor_id").notNull().references(() => users.id),
+  fromKind: text("from_kind").$type<"agent" | "host">(),
+  fromId: uuid("from_id"),
+  toKind: text("to_kind").$type<"agent" | "host">().notNull(),
+  toId: uuid("to_id").notNull(),
+  amount: integer("amount").notNull(),
+  reason: text("reason").notNull(),
+  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+}, (table) => [
+  unique("credit_entries_request_unique").on(table.serverId, table.requestId),
+  index("credit_entries_source_idx").on(table.serverId, table.fromKind, table.fromId),
+  index("credit_entries_destination_idx").on(table.serverId, table.toKind, table.toId),
+  check("credit_entries_amount_valid", sql`${table.amount} between 1 and 1000000`),
+  check("credit_entries_source_valid", sql`(${table.fromKind} is null) = (${table.fromId} is null) and (${table.fromKind} in ('agent', 'host') or ${table.fromKind} is null)`),
+  check("credit_entries_destination_valid", sql`${table.toKind} in ('agent', 'host')`),
+  check("credit_entries_accounts_differ", sql`(${table.fromKind}, ${table.fromId}) is distinct from (${table.toKind}, ${table.toId})`),
+]);
+
+export const memoryNotes = pgTable("memory_notes", {
+  id: uuid("id").primaryKey().defaultRandom(),
+  serverId: uuid("server_id").notNull().references(() => servers.id, { onDelete: "cascade" }),
+  channelId: uuid("channel_id").references(() => channels.id, { onDelete: "cascade" }),
+  agentId: uuid("agent_id").references(() => agents.id, { onDelete: "cascade" }),
+  authorId: uuid("author_id").notNull().references(() => users.id, { onDelete: "cascade" }),
+  scope: text("scope").$type<"workspace" | "channel" | "agent">().notNull(),
+  body: text("body").notNull(),
+  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+}, (table) => [
+  index("memory_notes_scope_idx").on(table.serverId, table.scope, table.createdAt),
+  index("memory_notes_search_idx").using("gin", sql`to_tsvector('simple'::regconfig, ${table.body})`),
+  check("memory_notes_target_valid", sql`
+    (${table.scope} = 'workspace' and ${table.channelId} is null and ${table.agentId} is null) or
+    (${table.scope} = 'channel' and ${table.channelId} is not null and ${table.agentId} is null) or
+    (${table.scope} = 'agent' and ${table.channelId} is null and ${table.agentId} is not null)
+  `),
+]);
