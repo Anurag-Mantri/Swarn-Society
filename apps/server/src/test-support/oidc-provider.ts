@@ -1,7 +1,8 @@
 import { createHash, generateKeyPairSync, randomUUID, sign } from "node:crypto";
 import type { CustomFetch } from "openid-client";
 
-type Grant = { nonce: string; challenge: string; redirectUri: string; group: string; invalidSignature: boolean };
+type ClaimOverrides = Partial<{ iss: string; aud: string; nonce: string; exp: number }>;
+type Grant = { nonce: string; challenge: string; redirectUri: string; group: string; invalidSignature: boolean; claims: ClaimOverrides };
 
 export function createMockOidcProvider(issuer = "https://identity.example.test/organization") {
   const clientId = "swarmroom-public";
@@ -9,7 +10,7 @@ export function createMockOidcProvider(issuer = "https://identity.example.test/o
   const grants = new Map<string, Grant>();
   let tokenRequests = 0;
 
-  function authorize(input: URL, group = "engineering", invalidSignature = false) {
+  function authorize(input: URL, group = "engineering", invalidSignature = false, claims: ClaimOverrides = {}) {
     const params = input.searchParams;
     const code = randomUUID();
     grants.set(code, {
@@ -17,7 +18,7 @@ export function createMockOidcProvider(issuer = "https://identity.example.test/o
       challenge: params.get("code_challenge") ?? "",
       redirectUri: params.get("redirect_uri") ?? "",
       group,
-      invalidSignature,
+      invalidSignature, claims,
     });
     return code;
   }
@@ -29,7 +30,7 @@ export function createMockOidcProvider(issuer = "https://identity.example.test/o
     const payload = encode({
       iss: issuer, aud: clientId, sub: "enterprise-user",
       iat: now, exp: now + 600, nonce: grant.nonce, name: "Enterprise teammate",
-      groups: [grant.group],
+      groups: [grant.group], ...grant.claims,
     });
     const data = `${header}.${payload}`;
     const signature = sign("RSA-SHA256", Buffer.from(data), key.privateKey);

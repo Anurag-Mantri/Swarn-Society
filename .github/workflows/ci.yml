@@ -49,7 +49,9 @@ jobs:
         run: pnpm --filter @swarmroom/server test:integration
       - name: Build
         run: pnpm build
-      - name: Install Chromium
-        run: pnpm --filter @swarmroom/web exec playwright install --with-deps chromium
       - name: Browser integration tests
-        run: pnpm --filter @swarmroom/web test:e2e
+        run: |
+          pnpm --filter @swarmroom/web exec playwright install --with-deps chromium
+          pnpm --filter @swarmroom/web test:e2e
+      - name: VS Code extension host
+        run: xvfb-run -a pnpm --filter swarmroom-snapshot-status test:host

@@ -19,26 +19,30 @@ export const resolveTaskPostSchema = z.object({
   result: z.string().trim().max(4000).default(""),
 }).strict();
 
-export type TaskPost = {
-  id: string;
-  channelId: string;
-  createdBy: string;
-  title: string;
-  parentTaskId: string | null;
-  delegationDepth: number;
-  description: string;
-  intent: string;
-  createdAt: string;
-  claimedAt: string | null;
-  claimedByAgentId: string | null;
-  claimedByAgentName: string | null;
-  resolution: TaskResolution | null;
-  resolvedAt: string | null;
-  resolvedBy: string | null;
-  result: string | null;
-};
+export const taskPostSchema = z.object({
+  id: z.uuid(),
+  channelId: z.uuid(),
+  parentTaskId: z.uuid().nullable(),
+  delegationDepth: z.int().min(0).max(maximumTaskDelegationDepth),
+  createdBy: z.uuid(),
+  title: z.string(),
+  description: z.string(),
+  intent: z.string().min(1),
+  createdAt: z.iso.datetime(),
+  claimedAt: z.iso.datetime().nullable(),
+  claimedByAgentId: z.uuid().nullable(),
+  claimedByAgentName: z.string().nullable(),
+  resolution: taskResolutionSchema.nullable(),
+  resolvedAt: z.iso.datetime().nullable(),
+  resolvedBy: z.uuid().nullable(),
+  result: z.string().nullable(),
+}).refine(task => (task.parentTaskId === null) === (task.delegationDepth === 0) && task.parentTaskId !== task.id, {
+  message: "Root tasks have no parent and depth zero. Subtasks require a distinct parent and positive depth.",
+});
+export type TaskPost = z.infer<typeof taskPostSchema>;
 
-export type TaskClaimant = { id: string; name: string };
+export const taskClaimantSchema = z.object({ id: z.uuid(), name: z.string() });
+export type TaskClaimant = z.infer<typeof taskClaimantSchema>;
 
 export const taskBidDraftSchema = z.object({
   plan: z.string().trim().min(1).max(2000),
@@ -51,29 +55,32 @@ export type TaskBidDraft = z.infer<typeof taskBidDraftSchema>;
 
 export type TaskBidInput = z.infer<typeof createTaskBidSchema>;
 
-export type TaskBid = Omit<TaskBidInput, "estimatedTokens"> & {
-  estimatedTokens: number | null;
-  id: string;
-  taskId: string;
-  agentName: string;
-  proposedBy: string;
-  source: "member" | "agent";
-  approvedBy: string | null;
-  approvedAt: string | null;
-  createdAt: string;
-};
+export const taskBidSchema = createTaskBidSchema.extend({
+  estimatedTokens: createTaskBidSchema.shape.estimatedTokens.unwrap().nullable(),
+  id: z.uuid(),
+  taskId: z.uuid(),
+  agentName: z.string(),
+  source: z.enum(["member", "agent"]),
+  proposedBy: z.uuid(),
+  approvedBy: z.uuid().nullable(),
+  approvedAt: z.iso.datetime().nullable(),
+  createdAt: z.iso.datetime(),
+});
+export type TaskBid = z.infer<typeof taskBidSchema>;
 
-export type TaskCoordinationMetrics = {
-  days: number;
-  from: string;
-  through: string;
-  posted: number;
-  open: number;
-  inProgress: number;
-  completed: number;
-  cancelled: number;
-  meanCompletionSeconds: number | null;
-  duplicateIntentAttempts: number;
-  busyAgentAttempts: number;
-  competingClaimAttempts: number;
-};
+const count = z.number().int().nonnegative();
+export const taskCoordinationMetricsSchema = z.object({
+  days: z.literal([7, 30, 90]),
+  from: z.iso.date(),
+  through: z.iso.date(),
+  posted: count,
+  open: count,
+  inProgress: count,
+  completed: count,
+  cancelled: count,
+  meanCompletionSeconds: count.nullable(),
+  duplicateIntentAttempts: count,
+  busyAgentAttempts: count,
+  competingClaimAttempts: count,
+});
+export type TaskCoordinationMetrics = z.infer<typeof taskCoordinationMetricsSchema>;
