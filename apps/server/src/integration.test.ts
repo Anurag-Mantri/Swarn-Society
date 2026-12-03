@@ -367,7 +367,7 @@ integration("Postgres-backed server routes", () => {
       payload: { name: "Participant", permissions: 7 },
     });
     expect(readerRoleResponse.statusCode).toBe(201);
-    const readerRole = readerRoleResponse.json<{ id: string }>();
+    const readerRole = readerRoleResponse.json<{ id: string; permissions: number }>();
     const addReader = await inject({
       method: "POST",
       url: `/api/servers/${server.id}/members`,
@@ -382,7 +382,7 @@ integration("Postgres-backed server routes", () => {
       channels: expect.arrayContaining([expect.objectContaining({ id: channel.id })]),
     });
     const readerContext = await inject({ url: `/api/servers/${server.id}/access`, headers: outsiderHeaders });
-    expect(readerContext.json()).toEqual({ permissions: permissions.readMessages, channels: [] });
+    expect(readerContext.json()).toEqual({ permissions: readerRole.permissions, channels: [] });
     const memberDirectory = `/api/servers/${server.id}/members`;
     expect((await inject({ url: memberDirectory, headers: outsiderHeaders })).statusCode).toBe(403);
     const memberList = await inject({ url: memberDirectory, headers: { cookie } });
