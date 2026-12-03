@@ -157,3 +157,4 @@ export type { AdapterFrame } from "./adapter-frames.js";
 export { creditAccountSchema, creditEntrySchema } from "./credits.js";
 export type { CreditAccount } from "./credits.js";
 export * from "./audit.js";
+export * from "./memory.js";
