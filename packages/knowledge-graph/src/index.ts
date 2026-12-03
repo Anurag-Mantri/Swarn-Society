@@ -91,7 +91,7 @@ export function extractKnowledge(input: unknown) {
       const task = node("task", event.taskId);
       inChannel(task, event.channelId);
       edge(task, node("agent", event.agentId), "assigned_to");
-      edge(task, node("person", event.assignedBy), "assigned_by");
+      if (event.assignedBy) edge(task, node("person", event.assignedBy), "assigned_by");
       break;
     }
     case "task.completed": {
