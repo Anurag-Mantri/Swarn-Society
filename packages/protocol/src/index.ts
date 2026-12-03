@@ -160,3 +160,4 @@ export * from "./audit.js";
 export * from "./memory.js";
 export * from "./github-receipt.js";
 export * from "./knowledge-proposals.js";
+export * from "./task-reputation.js";

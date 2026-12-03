@@ -1,3 +1,4 @@
+import { agentReputationSchema, taskReputationStateSchema, taskReputationReviewSchema, type TaskReputationInput } from '@swarmroom/protocol';
 import { knowledgeExtractionInputSchema, knowledgeProposalImportResultSchema, type KnowledgeProposalFile } from '@swarmroom/protocol';
 import { githubCommitImportResultSchema, type GitHubCommitReceipt } from '@swarmroom/protocol';
 import { knowledgeReviewCandidateSchema, savedKnowledgeReviewSchema, type KnowledgeReview } from '@swarmroom/protocol';
@@ -76,6 +77,14 @@ export const api = {
     post(taskPostSchema, `/api/channels/${encodeURIComponent(channelId)}/tasks/${encodeURIComponent(taskId)}/resolve`, { resolution, result }),
   taskMetrics: (channelId: string, days: string) => request(taskCoordinationMetricsSchema,
     `/api/channels/${encodeURIComponent(channelId)}/tasks/metrics?days=${encodeURIComponent(days)}`),
+  agentReputation: (channelId: string) =>
+    request(agentReputationSchema.array(), `/api/channels/${encodeURIComponent(channelId)}/tasks/reputation`),
+  taskReputation: (channelId: string, taskId: string) =>
+    request(taskReputationStateSchema,
+      `/api/channels/${encodeURIComponent(channelId)}/tasks/${encodeURIComponent(taskId)}/reputation`
+    ),
+  reviewTask: (channelId: string, taskId: string, review: TaskReputationInput) =>
+    post(taskReputationReviewSchema, `/api/channels/${encodeURIComponent(channelId)}/tasks/${encodeURIComponent(taskId)}/reputation`, review),
   knowledge: (serverId: string, channelId?: string) => request(knowledgeOverviewSchema,
     `/api/servers/${encodeURIComponent(serverId)}/knowledge${channelId ? `?channelId=${encodeURIComponent(channelId)}` : ""}`),
   importCommitReceipt: (serverId: string, receipt: GitHubCommitReceipt) =>
