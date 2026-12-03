@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { channel as diagnosticsChannel } from "node:diagnostics_channel";
 import cookie from "@fastify/cookie";
 import rateLimit from "@fastify/rate-limit";
 import websocket from "@fastify/websocket";
@@ -27,9 +28,9 @@ import {
   users,
   servers,
 } from "./db/schema.js";
-import { allPermissions, defaultMemberPermissions, permissions } from "./permissions.js";
-import { hasChannelPermission, hasServerPermission } from "./channel-access.js";
-import { storeMessage } from "./messages/storage.js";
+import { allPermissions, defaultMemberPermissions, includesPermission, permissions } from "./permissions.js";
+import { hasChannelPermission, hasServerPermission, lockGrantPermissions } from "./channel-access.js";
+import { mentionedAgentNames, storeMessage } from "./messages/storage.js";
 import { threadRootExists } from "./message-threads.js";
 import { creditRoutes } from "./routes/credits.js";
 import { memoryRoutes } from "./routes/memory.js";
@@ -76,7 +77,7 @@ if (ssoProviders.size && process.env.NODE_ENV === "production" &&
   throw new Error("Workspace SSO in production requires SESSION_SECRET and an HTTPS callback origin.");
 }
 await app.register(rateLimit, {
-  max: 100,
+  max: config.httpRateLimit,
   timeWindow: "1 minute",
 });
 await app.register(websocket, {
@@ -118,6 +119,7 @@ type UserConnection = {
   echoMessages: boolean;
 };
 
+const frameProcessed = diagnosticsChannel("swarmroom.websocket.frame_processed");
 const hostConnections = new Set<HostConnection>();
 const userConnections = new Set<UserConnection>();
 const voiceBroker = new HostRequestBroker<VoiceTokenRequest, VoiceGrant>(4_000, 32, 256);
@@ -385,48 +387,46 @@ app.get("/api/servers/:serverId/roles", async (request, reply) => {
 app.post("/api/servers/:serverId/roles", async (request, reply) => {
   const user = await requireUser(request, reply);
   if (!user) return;
-  const params = request.params as { serverId: string };
-  if (!await hasServerPermission(params.serverId, user.id, permissions.manageRoles)) {
-    return reply.code(403).send({ error: "Not allowed to manage server roles" });
-  }
+  const params = z.object({ serverId: z.uuid() }).safeParse(request.params);
   const parsed = roleInputSchema.safeParse(request.body);
-  if (!parsed.success) return reply.code(400).send({ error: "Invalid role" });
-  const inserted = await db.insert(roles).values({
-    serverId: params.serverId,
-    name: parsed.data.name,
-    permissions: parsed.data.permissions,
-  }).returning({ id: roles.id, serverId: roles.serverId, name: roles.name, permissions: roles.permissions });
-  return reply.code(201).send(inserted[0]);
+  if (!params.success || !parsed.success) return reply.code(400).send({ error: "Invalid workspace or role" });
+  const { serverId } = params.data;
+  const role = await db.transaction(async tx => {
+    const grants = await lockGrantPermissions(tx, serverId, user.id);
+    if (!includesPermission(grants, permissions.manageRoles | parsed.data.permissions)) return null;
+    const [created] = await tx.insert(roles).values({ serverId, ...parsed.data })
+      .returning({ id: roles.id, serverId: roles.serverId, name: roles.name, permissions: roles.permissions });
+    return created;
+  });
+  if (!role) return reply.code(403).send({ error: "Choose permissions you hold in this workspace." });
+  return reply.code(201).send(role);
 });
 
 app.post("/api/servers/:serverId/members", async (request, reply) => {
   const user = await requireUser(request, reply);
   if (!user) return;
-  const params = request.params as { serverId: string };
-  if (!await hasServerPermission(params.serverId, user.id, permissions.manageMembers)) {
-    return reply.code(403).send({ error: "Not allowed to manage server members" });
-  }
+  const params = z.object({ serverId: z.uuid() }).safeParse(request.params);
   const parsed = memberInputSchema.safeParse(request.body);
-  if (!parsed.success) return reply.code(400).send({ error: "Invalid member" });
-  if (parsed.data.roleId && !await hasServerPermission(params.serverId, user.id, permissions.manageRoles)) {
-    return reply.code(403).send({ error: "Managing roles is required to assign a role" });
-  }
-  const roleRows = parsed.data.roleId
-    ? await db.select().from(roles).where(and(eq(roles.id, parsed.data.roleId), eq(roles.serverId, params.serverId))).limit(1)
-    : await db.select().from(roles).where(and(eq(roles.serverId, params.serverId), eq(roles.name, "Member"))).limit(1);
-  const role = roleRows[0];
-  if (!role) return reply.code(404).send({ error: "Role not found" });
-  const existingUser = await db.select({ id: users.id }).from(users).where(eq(users.id, parsed.data.userId)).limit(1);
-  if (!existingUser[0]) return reply.code(404).send({ error: "User not found" });
-  await db.transaction(async (transaction) => {
-    await transaction.insert(members).values({ serverId: params.serverId, userId: parsed.data.userId }).onConflictDoNothing();
-    await transaction.insert(memberRoles).values({
-      serverId: params.serverId,
-      userId: parsed.data.userId,
-      roleId: role.id,
-    }).onConflictDoNothing();
+  if (!params.success || !parsed.success) return reply.code(400).send({ error: "Invalid workspace or member" });
+  const { serverId } = params.data;
+  const { userId, roleId } = parsed.data;
+  const result = await db.transaction(async tx => {
+    const grants = await lockGrantPermissions(tx, serverId, user.id);
+    const required = permissions.manageMembers | (roleId ? permissions.manageRoles : 0);
+    if (!includesPermission(grants, required)) return { status: 403, body: { error: "Member management permission is required." } };
+    const [role] = await tx.select().from(roles).where(and(eq(roles.serverId, serverId),
+      roleId ? eq(roles.id, roleId) : eq(roles.name, "Member"))).for("share");
+    if (!role) return { status: 404, body: { error: "Role not found" } };
+    if (role.name === "Owner" || !includesPermission(grants, role.permissions)) {
+      return { status: 403, body: { error: "Choose a non-owner role within your permissions." } };
+    }
+    const [recipient] = await tx.select({ id: users.id }).from(users).where(eq(users.id, userId)).for("key share");
+    if (!recipient) return { status: 404, body: { error: "User not found" } };
+    await tx.insert(members).values({ serverId, userId }).onConflictDoNothing();
+    await tx.insert(memberRoles).values({ serverId, userId, roleId: role.id }).onConflictDoNothing();
+    return { status: 201, body: { userId, roleId: role.id } };
   });
-  return reply.code(201).send({ userId: parsed.data.userId, roleId: role.id });
+  return reply.code(result.status).send(result.body);
 });
 
 app.post("/api/servers/:serverId/channels", async (request, reply) => {
@@ -594,6 +594,7 @@ app.get("/ws", { websocket: true }, (socket: WebSocket, request) => {
   socket.on("close", close);
 
   socket.on("message", (raw) => {
+    let type: string | undefined;
     void (async () => {
       if (Buffer.byteLength(raw.toString()) > 16 * 1024) {
         socket.close(1009, "Chat frame is too large");
@@ -612,6 +613,7 @@ app.get("/ws", { websocket: true }, (socket: WebSocket, request) => {
         return;
       }
       const frame = parsed.data;
+      type = frame.t;
 
       if (frame.t === "hello" || frame.t === "host") {
         if (connection || authenticating) {
@@ -817,10 +819,7 @@ app.get("/ws", { websocket: true }, (socket: WebSocket, request) => {
         await broadcastChannel(frame.channelId, notification, connection.userId);
 
         if (!await hasChannelPermission(channel, connection.userId, permissions.invokeAgents)) return;
-        const mentions = [...frame.text.matchAll(/(?:^|\s)@([a-zA-Z0-9_-]+)/g)]
-          .map((match) => match[1])
-          .filter((name): name is string => Boolean(name));
-        for (const agentName of new Set(mentions)) {
+        for (const agentName of mentionedAgentNames(frame.text)) {
           const routes = await db.select({
             hostId: agentHosts.hostId, ownerId: hosts.ownerId, tokenHash: hosts.tokenHash, connectionId: hosts.connectionId,
           })
@@ -905,6 +904,8 @@ app.get("/ws", { websocket: true }, (socket: WebSocket, request) => {
     })().catch((error: unknown) => {
       app.log.error({ error }, "WebSocket frame handling failed");
       socket.close(1011, "Server error");
+    }).finally(() => {
+      if (frameProcessed.hasSubscribers) frameProcessed.publish(type);
     });
   });
 });
