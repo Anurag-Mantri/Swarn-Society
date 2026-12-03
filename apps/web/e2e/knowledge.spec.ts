@@ -11,7 +11,7 @@ test('shows provenance by channel and recovers from malformed knowledge response
   await page.getByRole('button', { name: 'Knowledge' }).click();
   const panel = page.getByRole('region', { name: 'Workspace knowledge' });
   await panel.getByLabel('Sources').selectOption(queue.id);
-  await panel.locator('summary').first().click();
+  await panel.locator('li details summary').first().click();
   await expect(panel.locator('details[open] code').first()).toHaveText(task.id);
   await panel.getByLabel('Sources').selectOption(empty.id);
   await expect(panel.getByText('No accepted relationships in the latest sources.')).toBeVisible();
