@@ -7,8 +7,9 @@ const text = (max: number) => z.string().trim().min(1).max(max);
 const threadId = z.string().uuid().optional();
 export const threadedHostProtocolVersion = 2;
 
-export const channelKindSchema = z.enum(["text", "voice", "task"]);
-export type ChannelKind = z.infer<typeof channelKindSchema>;
+import { channelKindSchema } from "./channel-kind.js";
+export { channelKindSchema };
+export type { ChannelKind } from "./channel-kind.js";
 
 export const createChannelSchema = z.object({
   name: z.string().trim().min(1),
@@ -42,6 +43,21 @@ export const messageSchema = z.object({
   text: text(4000),
   threadId,
 }).strict();
+
+const persistedMessageSchema = messageSchema.extend({
+  id: z.string().uuid(),
+  channelId: z.string().uuid(),
+});
+
+export const messageBroadcastSchema = z.union([
+  persistedMessageSchema,
+  persistedMessageSchema.extend({
+    kind: z.literal("agent"),
+    from: text(100),
+    via: z.string().uuid(),
+    text: text(8000),
+  }),
+]);
 
 export const replySchema = z.object({
   t: z.literal("reply"),
@@ -142,33 +158,26 @@ export type HostServerFrame = z.infer<typeof hostServerFrameSchema>;
 export { createWorkspaceFileSchema, workspacePathSchema } from "./workspace-path.js";
 export { maximumSnapshotBytes, maximumSnapshotFiles, workspaceSnapshotBranch, workspaceSnapshotSchema } from "./workspace-snapshot.js";
 export type { WorkspaceSnapshot } from "./workspace-snapshot.js";
-export { claimTaskPostSchema, createTaskPostSchema, maximumTaskDelegationDepth, resolveTaskPostSchema } from "./task-posts.js";
-export type { TaskClaimant, TaskPost, TaskResolution } from "./task-posts.js";
-export { createTaskBidSchema, taskBidDraftSchema } from "./task-posts.js";
-export type { TaskBid, TaskBidDraft, TaskBidInput } from "./task-posts.js";
-export type { TaskCoordinationMetrics } from "./task-posts.js";
-export { knowledgeReviewSchema } from "./knowledge.js";
-export type { KnowledgeOverview, KnowledgeReview, KnowledgeReviewCandidate } from "./knowledge.js";
+export * from "./channel-restrictions.js";
+export * from "./task-posts.js";
+export * from "./knowledge.js";
 export { extensionApprovalSchema, extensionCapability, extensionManifestSchema } from "./extensions.js";
 export type { ExtensionCapability, ExtensionManifest } from "./extensions.js";
 export { adapterAckSchema, adapterFrameSchema } from "./adapter-frames.js";
 export type { AdapterFrame } from "./adapter-frames.js";
 export { creditAccountSchema, creditEntrySchema } from "./credits.js";
 export type { CreditAccount } from "./credits.js";
-export { memorySearchSchema, memoryWriteSchema } from "./memory.js";
-export type { MemoryNote, MemoryScope } from "./memory.js";
-export { githubCommitReceiptSchema } from "./github-receipt.js";
-export type { GitHubCommitReceipt } from "./github-receipt.js";
-export { knowledgeExtractionInputSchema, knowledgeProposalFileSchema, taskReferenceHypothesesSchema } from "./knowledge-proposals.js";
-export type { KnowledgeExtractionInput, KnowledgeProposalFile } from "./knowledge-proposals.js";
-export { taskReputationInputSchema } from "./task-reputation.js";
-export type { AgentReputation, TaskReputationInput, TaskReputationReview } from "./task-reputation.js";
-export { liveKitUrlSchema, voiceHostSelectionSchema, voiceTokenRequestSchema, voiceTokenTtlSeconds } from "./voice.js";
-export type { VoiceGrant, VoiceJoin, VoiceSettings, VoiceTokenRequest, VoiceTokenResponse } from "./voice.js";
+export * from "./audit.js";
+export * from "./memory.js";
+export * from "./github-receipt.js";
+export * from "./knowledge-proposals.js";
+export * from "./task-reputation.js";
+export * from "./voice.js";
 export { workspaceSsoIdSchema } from "./workspace-sso.js";
-export { markChannelReadSchema } from "./notifications.js";
+export { markChannelReadSchema, channelUnreadSchema, channelReadAckSchema } from "./notifications.js";
 export type { ChannelUnread } from "./notifications.js";
+export { taskBidCandidatesSchema, agentBidResultSchema } from "./agent-bids.js";
 export type { TaskBidCandidate, TaskBidRequest, TaskBidResponse } from "./agent-bids.js";
 export { containsKnownSecret } from "./secret-patterns.js";
-export { workspaceAccountIdSchema, workspacePermissions } from "./workspace-access.js";
+export { workspaceAccountIdSchema, workspacePermissions, workspaceAccessSchema, workspaceRoleSchema, workspaceMemberSchema, membershipResultSchema } from "./workspace-access.js";
 export type { WorkspaceAccess, WorkspaceMember, WorkspaceRole, ChannelRestriction } from "./workspace-access.js";

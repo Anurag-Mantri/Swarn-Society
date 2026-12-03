@@ -15,7 +15,7 @@ import { permissions } from "../permissions.js";
 const documentId = z.string().uuid();
 const writeMask = permissions.readMessages | permissions.sendMessages;
 const maxDocumentBytes = 192 * 1024;
-type Context = { userId: string; serverId?: string };
+type Context = { userId: string; serverId?: string; workspaces: Set<string> };
 type FileEdit = Extract<KnowledgeEvent, { type: "file.changed" }>;
 
 async function storeDocument(id: string, update: Uint8Array, edits: FileEdit[]): Promise<void> {
@@ -56,6 +56,7 @@ export const workspaceCollaborationRoutes: FastifyPluginAsync = async (app) => {
       if (!file || !await hasServerPermission(file.serverId, context.userId, permissions.readMessages)) {
         throw new Error("Workspace file is unavailable.");
       }
+      context.workspaces.add(file.serverId);
       connectionConfig.readOnly = !await hasServerPermission(file.serverId, context.userId, writeMask);
       return { serverId: file.serverId };
     },
@@ -66,6 +67,9 @@ export const workspaceCollaborationRoutes: FastifyPluginAsync = async (app) => {
       if (file.document) Y.applyUpdate(document, file.document);
     },
     async beforeSync({ document, payload, type, context, connection }) {
+      if (!context.serverId || !await hasServerPermission(context.serverId, context.userId, permissions.readMessages)) {
+        throw { code: 1008, reason: "Workspace read access changed." };
+      }
       // SyncStep2 and Update both contain document changes.
       if ((type !== 1 && type !== 2) || connection.readOnly) return;
       if (!context.serverId || !await hasServerPermission(context.serverId, context.userId, writeMask)) {
@@ -110,11 +114,49 @@ export const workspaceCollaborationRoutes: FastifyPluginAsync = async (app) => {
     const userId = authenticated.get(request);
     if (!userId) return socket.close(1008, "Invalid session.");
     const handshake = new Request(new URL(request.url, origin), { headers: { origin } });
+    const workspaces = new Set<string>();
+    // Broadcasts bypass beforeSync on passive readers. Authorize each outbound
+    // batch before delivery, keeping frames in order and bounding pending data.
+    let pending: Uint8Array[] = [];
+    let pendingBytes = 0;
+    let flushing = false;
+    async function flush() {
+      if (flushing) return;
+      flushing = true;
+      try {
+        while (pending.length && socket.readyState === 1) {
+          const batch = pending;
+          pending = [];
+          for (const serverId of workspaces) {
+            if (!await hasServerPermission(serverId, userId!, permissions.readMessages)) {
+              socket.close(1008, "Workspace read access changed.");
+              return;
+            }
+          }
+          if (socket.readyState !== 1) return;
+          for (const frame of batch) {
+            pendingBytes -= frame.byteLength;
+            socket.send(frame);
+          }
+        }
+      } catch {
+        socket.close(1011, "Workspace access check failed.");
+      } finally {
+        flushing = false;
+      }
+    }
     const client = collaboration.handleConnection({
       get readyState() { return socket.readyState; },
-      send: (data) => socket.send(data),
+      send: (data) => {
+        if (socket.readyState !== 1) return;
+        if (!(data instanceof Uint8Array)) return socket.close(1003, "Expected a binary document frame.");
+        pendingBytes += data.byteLength;
+        if (pendingBytes > 1024 * 1024) return socket.close(1013, "Workspace connection is busy.");
+        pending.push(data);
+        void flush();
+      },
       close: (code, reason) => socket.close(code, reason),
-    }, handshake, { userId });
+    }, handshake, { userId, workspaces });
     socket.on("error", (error) => app.log.debug({ error }, "Collaboration connection failed"));
     socket.on("message", (raw, isBinary) => {
       if (!isBinary) return socket.close(1003, "Workspace updates must be binary.");

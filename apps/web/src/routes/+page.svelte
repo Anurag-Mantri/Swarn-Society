@@ -1,12 +1,13 @@
 <script lang="ts">
   import { onMount } from 'svelte';
-  import { errorSchema, initSchema, messageSchema, workspacePermissions, workspaceSsoIdSchema } from '@swarmroom/protocol';
+  import { workspacePermissions, workspaceSsoIdSchema } from '@swarmroom/protocol';
   import type { WorkspaceAccess } from '@swarmroom/protocol';
   import WorkspaceAccessSettings from '$lib/WorkspaceAccessSettings.svelte';
   import VoiceRoom from '$lib/VoiceRoom.svelte';
   import WorkspaceMemory from '$lib/WorkspaceMemory.svelte';
   import KnowledgeOverview from '$lib/KnowledgeOverview.svelte';
   import TaskBoard from '$lib/TaskBoard.svelte';
+  import { errorSchema, initSchema, messageBroadcastSchema, messageSchema } from '@swarmroom/protocol';
   import WorkspaceFiles from '$lib/WorkspaceFiles.svelte';
   import Conversation from '$lib/Conversation.svelte';
   import { api, ApiError, type Channel, type Message, type Profile, type Workspace } from '$lib/api';
@@ -93,6 +94,7 @@
     readTimer = undefined;
     const mark = pendingRead;
     pendingRead = undefined;
+    if (document.visibilityState !== 'visible' || view !== 'chat' || latestVisible?.id !== mark?.messageId) return;
     if (!mark || read.get(mark.channelId) === mark.messageId) return;
     try {
       await api.markChannelRead(mark.channelId, mark.messageId);
@@ -104,8 +106,8 @@
     }
   }
 
-  function scheduleRead(message?: Message) {
-    if (message?.channelId === channelId) latestVisible = message;
+  function scheduleRead() {
+
     const last = latestVisible;
     if (view !== 'chat' || document.visibilityState !== 'visible' || !last || last.channelId !== channelId) return;
     if (read.get(channelId) === last.id) return;
@@ -207,15 +209,15 @@
         error = failure.data.message;
         return;
       }
-      if (typeof frame !== 'object' || frame === null || !('t' in frame) || frame.t !== 'msg'
-        || !('channelId' in frame)) return;
-      const updatedChannel = frame.channelId;
-      if ('threadId' in frame) {
-        if (updatedChannel === channelId && frame.threadId === root?.id) void refreshThread();
-        return;
+      const message = messageBroadcastSchema.safeParse(frame);
+      if (!message.success) return;
+      const update = message.data;
+      if (update.threadId) {
+        if (update.channelId === channelId && update.threadId === root?.id) void refreshThread();
+      } else {
+        if (availableChannels.some(item => item.id === update.channelId)) scheduleUnread();
+        if (update.channelId === channelId) void refreshChannel();
       }
-      if (channels.some((item) => item.id === updatedChannel && item.serverId === workspaceId)) scheduleUnread();
-      if (updatedChannel === channelId) void refreshChannel();
     });
     connection.addEventListener('close', (event) => {
       if (socket !== connection || disposed) return;
@@ -426,7 +428,7 @@
         <div class="chat-layout" class:thread-open={root !== null}>
           {#key channelId}
             <Conversation title={channel.name} {messages} currentUser={profile.id} connected={status === 'connected'}
-              {openThread} send={(text) => send(text)} onLatestVisible={scheduleRead} />
+              {openThread} send={(text) => send(text)} onLatestVisible={(message) => { latestVisible = message; scheduleRead(); }} />
           {/key}
           {#if root}
             {#key root.id}
