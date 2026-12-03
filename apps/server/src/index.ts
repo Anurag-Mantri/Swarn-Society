@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { channel as diagnosticsChannel } from "node:diagnostics_channel";
 import cookie from "@fastify/cookie";
 import rateLimit from "@fastify/rate-limit";
 import websocket from "@fastify/websocket";
@@ -25,7 +26,7 @@ import {
 } from "./db/schema.js";
 import { permissions } from "./permissions.js";
 import { hasChannelPermission } from "./channel-access.js";
-import { storeMessage } from "./messages/storage.js";
+import { mentionedAgentNames, storeMessage } from "./messages/storage.js";
 import { threadRootExists } from "./message-threads.js";
 import { creditRoutes } from "./routes/credits.js";
 import { memoryRoutes } from "./routes/memory.js";
@@ -73,7 +74,7 @@ if (ssoProviders.size && process.env.NODE_ENV === "production" &&
   throw new Error("Workspace SSO in production requires SESSION_SECRET and an HTTPS callback origin.");
 }
 await app.register(rateLimit, {
-  max: 100,
+  max: config.httpRateLimit,
   timeWindow: "1 minute",
 });
 await app.register(websocket, {
@@ -118,6 +119,7 @@ type UserConnection = {
   echoMessages: boolean;
 };
 
+const frameProcessed = diagnosticsChannel("swarmroom.websocket.frame_processed");
 const hostConnections = new Set<HostConnection>();
 const userConnections = new Set<UserConnection>();
 const voiceBroker = new HostRequestBroker<VoiceTokenRequest, VoiceGrant>(4_000, 32, 256);
@@ -251,6 +253,7 @@ app.get("/ws", { websocket: true }, (socket: WebSocket, request) => {
   socket.on("close", close);
 
   socket.on("message", (raw) => {
+    let type: string | undefined;
     void (async () => {
       if (Buffer.byteLength(raw.toString()) > 16 * 1024) {
         socket.close(1009, "Chat frame is too large");
@@ -269,6 +272,7 @@ app.get("/ws", { websocket: true }, (socket: WebSocket, request) => {
         return;
       }
       const frame = parsed.data;
+      type = frame.t;
 
       if (frame.t === "hello" || frame.t === "host") {
         if (connection || authenticating) {
@@ -482,10 +486,7 @@ app.get("/ws", { websocket: true }, (socket: WebSocket, request) => {
         await broadcastChannel(frame.channelId, notification, connection.userId);
 
         if (!await hasChannelPermission(channel, connection.userId, permissions.invokeAgents)) return;
-        const mentions = [...frame.text.matchAll(/(?:^|\s)@([a-zA-Z0-9_-]+)/g)]
-          .map((match) => match[1])
-          .filter((name): name is string => Boolean(name));
-        for (const agentName of new Set(mentions)) {
+        for (const agentName of mentionedAgentNames(frame.text)) {
           const routes = await db.select({
             hostId: agentHosts.hostId, ownerId: hosts.ownerId, tokenHash: hosts.tokenHash, connectionId: hosts.connectionId,
           })
@@ -570,6 +571,8 @@ app.get("/ws", { websocket: true }, (socket: WebSocket, request) => {
     })().catch((error: unknown) => {
       app.log.error({ error }, "WebSocket frame handling failed");
       socket.close(1011, "Server error");
+    }).finally(() => {
+      if (frameProcessed.hasSubscribers) frameProcessed.publish(type);
     });
   });
 });

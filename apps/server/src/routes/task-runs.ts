@@ -82,17 +82,17 @@ export const taskRunRoutes: FastifyPluginAsync<Options> = async (app, { broker, 
       .innerJoin(members, and(eq(members.serverId, channel.serverId), eq(members.userId, hosts.ownerId)))
       .where(and(eq(agentHosts.agentId, task.agentId), eq(agentHosts.enabled, true)))
       .orderBy(agentHosts.priority, hosts.id);
-    let chosen: { hostId: string; ownerId: string; connection: HostRequestConnection<Frame> } | undefined;
+    let chosen: { hostId: string; ownerId: string; tokenHash: string; connection: HostRequestConnection<Frame> } | undefined;
     for (const host of candidates) {
       const connection = findHost(host.id, host.tokenHash, host.connectionId, task.agentName);
       if (connection && await hasChannelPermission(channel, host.ownerId, permissions.readMessages)) {
-        chosen = { hostId: host.id, ownerId: host.ownerId, connection };
+        chosen = { hostId: host.id, ownerId: host.ownerId, tokenHash: host.tokenHash, connection };
         break;
       }
     }
     if (!chosen) return reply.code(503).send({ error: "The assigned agent has no available host that accepts task-board runs." });
 
-    const { hostId, ownerId, connection } = chosen;
+    const { hostId, ownerId, tokenHash, connection } = chosen;
     const agentId = task.agentId;
     const result = await db.transaction(async (transaction) => {
       const [locked] = await transaction.select().from(taskPosts).where(eq(taskPosts.id, task.id)).for("update");
@@ -120,17 +120,26 @@ export const taskRunRoutes: FastifyPluginAsync<Options> = async (app, { broker, 
       void broker.request(connection, (requestId) => ({
         t: "task.run.request", requestId, runId: run.id, channelId: channel.id, requesterId: user.id,
         agent: agentName, title: task.title, description: task.description.slice(0, 1600),
-      })).then(async (outcome) => {
-        const output = outcome?.status === "succeeded" && !containsKnownSecret(outcome.output) &&
-          await hasChannelPermission(channel, ownerId, permissions.readMessages) &&
-          await hasChannelPermission(channel, user.id, permissions.sendMessages | permissions.invokeAgents)
-          ? outcome.output : null;
+      })).then(outcome => db.transaction(async tx => {
+        let output: string | null = null;
+        if (outcome?.status === "succeeded" && !containsKnownSecret(outcome.output)) {
+          const [authorized] = await tx.select({ id: hosts.id }).from(agentHosts)
+            .innerJoin(hosts, eq(hosts.id, agentHosts.hostId))
+            .where(and(eq(agentHosts.agentId, agentId), eq(agentHosts.hostId, hostId), eq(agentHosts.enabled, true),
+              eq(hosts.ownerId, ownerId), eq(hosts.status, "online"), eq(hosts.tokenHash, tokenHash),
+              eq(hosts.connectionId, connection.connectionId))).for("share");
+          if (authorized && await hasChannelPermission(channel, ownerId, permissions.readMessages, tx) &&
+              await hasChannelPermission(channel, user.id, permissions.sendMessages | permissions.invokeAgents, tx) &&
+              findHost(hostId, tokenHash, connection.connectionId, agentName)?.connectionId === connection.connectionId) {
+            output = outcome.output;
+          }
+        }
         const error = output ? null : outcome?.status === "failed" && outcome.reason === "budget_limit"
           ? "The host token budget blocked this run." : "The host could not complete the run.";
-        await db.update(taskRuns).set({
+        await tx.update(taskRuns).set({
           status: output ? "succeeded" : "failed", output, error, finishedAt: sql`now()`,
         }).where(and(eq(taskRuns.id, run.id), eq(taskRuns.status, "running"), gt(taskRuns.deadlineAt, sql`now()`)));
-      }).catch(() => {
+      })).catch(() => {
         app.log.warn({ runId: run.id }, "Could not store task run outcome");
       }).finally(() => active.delete(run.id));
     }
