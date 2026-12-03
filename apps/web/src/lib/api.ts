@@ -1,3 +1,4 @@
+import { voiceJoinSchema, voiceSettingsSchema, voiceHostSelectionSchema } from '@swarmroom/protocol';
 import { agentReputationSchema, taskReputationStateSchema, taskReputationReviewSchema, type TaskReputationInput } from '@swarmroom/protocol';
 import { knowledgeExtractionInputSchema, knowledgeProposalImportResultSchema, type KnowledgeProposalFile } from '@swarmroom/protocol';
 import { githubCommitImportResultSchema, type GitHubCommitReceipt } from '@swarmroom/protocol';
@@ -107,5 +108,12 @@ export const api = {
   memoryAgents: (id: string) => request(memoryAgentSchema.array(), `/api/servers/${encodeURIComponent(id)}/memory/agents`),
   saveMemory: (id: string, scope: MemoryScope, body: string, targetId?: string) =>
     post(memoryNoteSchema, `/api/servers/${encodeURIComponent(id)}/memory`, { scope, body, targetId }),
+  joinVoice: (channelId: string, signal: AbortSignal) =>
+    request(voiceJoinSchema, `/api/channels/${encodeURIComponent(channelId)}/voice/join`, { method: 'POST', signal }),
+  voiceSettings: (serverId: string) => request(voiceSettingsSchema, `/api/servers/${encodeURIComponent(serverId)}/voice`),
+  setVoiceHost: (serverId: string, hostId: string | null) =>
+    request(voiceHostSelectionSchema, `/api/servers/${encodeURIComponent(serverId)}/voice`, {
+      method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ hostId }),
+    }),
   signOut: () => post(z.object({ ok: z.boolean() }), '/auth/logout')
 };
