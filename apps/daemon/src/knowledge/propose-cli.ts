@@ -2,6 +2,7 @@ import { mkdtemp, readFile, rm, stat } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { knowledgeExtractionInputSchema } from "@swarmroom/protocol";
+import { LocalAuditLog } from "../audit-log.js";
 import { LocalBudgetLedger } from "../budget-ledger.js";
 import { loadAgentBudgetPolicies, loadDaemonConfig, loadSandboxConfig } from "../config.js";
 import { createSystemAgentSecretKeychain } from "../keychain.js";
@@ -24,7 +25,7 @@ try {
   const broker = new LocalProviderEgressBroker(secrets, globalThis.fetch, budgets);
   scratch = await mkdtemp(join(tmpdir(), "swarmroom-knowledge-"));
   const backend = await createPodmanSandboxBackend({ image: sandbox.image, workspaces: new Map([[agent, scratch]]) }, broker);
-  const result = await proposeTaskReferences(input, agent, new SandboxRunner(backend), AbortSignal.timeout(60_000));
+  const result = await proposeTaskReferences(input, agent, new SandboxRunner(backend), AbortSignal.timeout(60_000), new LocalAuditLog());
   process.stdout.write(`${JSON.stringify(result)}\n`);
 } catch {
   process.stderr.write("Could not generate task references. Check the extraction input, configured agent, and rootless sandbox.\n");

@@ -1,18 +1,25 @@
-import type { AgentReputation, ChannelKind, GitHubCommitReceipt, KnowledgeExtractionInput, KnowledgeOverview, KnowledgeProposalFile, KnowledgeReview, KnowledgeReviewCandidate, MemoryNote, MemoryScope, TaskBid, TaskBidInput, TaskClaimant, TaskCoordinationMetrics, TaskPost, TaskReputationInput, TaskReputationReview, TaskResolution } from '@swarmroom/protocol';
+import { agentReputationSchema, taskReputationStateSchema, taskReputationReviewSchema, type TaskReputationInput } from '@swarmroom/protocol';
+import { knowledgeExtractionInputSchema, knowledgeProposalImportResultSchema, type KnowledgeProposalFile } from '@swarmroom/protocol';
+import { githubCommitImportResultSchema, type GitHubCommitReceipt } from '@swarmroom/protocol';
+import { knowledgeReviewCandidateSchema, savedKnowledgeReviewSchema, type KnowledgeReview } from '@swarmroom/protocol';
+import { memoryNoteSchema, memoryAgentSchema, type MemoryScope } from '@swarmroom/protocol';
+import { knowledgeOverviewSchema, taskCoordinationMetricsSchema, taskClaimantSchema, taskPostSchema, taskBidSchema, type TaskBidInput, type TaskResolution } from '@swarmroom/protocol';
+import { workspaceSnapshotSchema, channelKindSchema, type ChannelKind } from '@swarmroom/protocol';
+import { z } from 'zod';
 
-export type Profile = { id: string; handle: string; avatarUrl: string | null };
-export type Workspace = { id: string; name: string; ownerId: string };
-export type Channel = { id: string; name: string; kind: ChannelKind; serverId?: string };
-export type WorkspaceFile = { id: string; path: string };
-export type Message = {
-  id: string;
-  channelId: string;
-  threadId: string | null;
-  body: string;
-  authorId: string;
-  authorKind: string;
-  createdAt: string;
-};
+const profile = z.object({ id: z.uuid(), handle: z.string(), avatarUrl: z.string().nullable() });
+const workspace = z.object({ id: z.uuid(), name: z.string(), ownerId: z.uuid() });
+const channel = z.object({ id: z.uuid(), name: z.string(), kind: channelKindSchema, serverId: z.uuid().optional() });
+const workspaceFile = z.object({ id: z.uuid(), path: z.string() });
+export type WorkspaceFile = z.infer<typeof workspaceFile>;
+const message = z.object({
+  id: z.uuid(), channelId: z.uuid(), threadId: z.uuid().nullable(), body: z.string(),
+  authorId: z.string(), authorKind: z.enum(['user', 'agent', 'system']), createdAt: z.iso.datetime(),
+});
+export type Profile = z.infer<typeof profile>;
+export type Workspace = z.infer<typeof workspace>;
+export type Channel = z.infer<typeof channel>;
+export type Message = z.infer<typeof message>;
 
 export class ApiError extends Error {
   constructor(readonly status: number, message: string) {
@@ -20,7 +27,7 @@ export class ApiError extends Error {
   }
 }
 
-async function request<T>(path: string, options?: RequestInit): Promise<T> {
+async function request<T>(schema: z.ZodType<T>, path: string, options?: RequestInit): Promise<T> {
   const response = await fetch(path, options);
   if (!response.ok) {
     const error: unknown = await response.json().catch(() => null);
@@ -29,78 +36,76 @@ async function request<T>(path: string, options?: RequestInit): Promise<T> {
       : 'The request failed. Try again.';
     throw new ApiError(response.status, message);
   }
-  return await response.json() as T;
+  const result = schema.safeParse(await response.json());
+  if (!result.success) throw new ApiError(response.status, 'The server returned an unexpected response. Reload and try again.');
+  return result.data;
 }
 
-function post<T>(path: string, body?: object): Promise<T> {
-  return request<T>(path, {
+function post<T>(schema: z.ZodType<T>, path: string, body?: object): Promise<T> {
+  return request(schema, path, {
     method: 'POST',
     ...(body && { headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) })
   });
 }
 
 export const api = {
-  profile: () => request<Profile>('/api/me'),
-  workspaces: () => request<Workspace[]>('/api/servers'),
-  createWorkspace: (name: string) => post<Workspace>('/api/servers', { name }),
+  profile: () => request(profile, '/api/me'),
+  workspaces: () => request(workspace.array(), '/api/servers'),
+  createWorkspace: (name: string) => post(workspace, '/api/servers', { name }),
   createChannel: (workspaceId: string, name: string, kind: ChannelKind) =>
-    post<Channel>(`/api/servers/${encodeURIComponent(workspaceId)}/channels`, { name, kind }),
-  messages: (channelId: string, threadId?: string) => request<Message[]>(
+    post(channel, `/api/servers/${encodeURIComponent(workspaceId)}/channels`, { name, kind }),
+  messages: (channelId: string, threadId?: string) => request(message.array(),
     `/api/channels/${encodeURIComponent(channelId)}/messages${threadId ? `?threadId=${encodeURIComponent(threadId)}` : ''}`
   ),
-  files: (workspaceId: string) => request<WorkspaceFile[]>(`/api/servers/${encodeURIComponent(workspaceId)}/files`),
+  files: (workspaceId: string) => request(workspaceFile.array(), `/api/servers/${encodeURIComponent(workspaceId)}/files`),
   createFile: (workspaceId: string, path: string) =>
-    post<WorkspaceFile>(`/api/servers/${encodeURIComponent(workspaceId)}/files`, { path }),
-  snapshot: (workspaceId: string) => request<{ serverId: string; files: { path: string; content: string }[] }>(
-    `/api/servers/${encodeURIComponent(workspaceId)}/files/snapshot`
-  ),
-  tasks: (channelId: string) => request<TaskPost[]>(`/api/channels/${encodeURIComponent(channelId)}/tasks`),
-  taskClaimants: (channelId: string) => request<TaskClaimant[]>(`/api/channels/${encodeURIComponent(channelId)}/tasks/claimants`),
+    post(workspaceFile, `/api/servers/${encodeURIComponent(workspaceId)}/files`, { path }),
+  snapshot: (workspaceId: string) => request(workspaceSnapshotSchema, `/api/servers/${encodeURIComponent(workspaceId)}/files/snapshot`),
+  tasks: (channelId: string) => request(taskPostSchema.array(), `/api/channels/${encodeURIComponent(channelId)}/tasks`),
+  taskClaimants: (channelId: string) => request(taskClaimantSchema.array(), `/api/channels/${encodeURIComponent(channelId)}/tasks/claimants`),
   createTask: (channelId: string, title: string, description: string, intent?: string, parentTaskId?: string) =>
-    post<TaskPost>(`/api/channels/${encodeURIComponent(channelId)}/tasks`, { title, description, intent, parentTaskId }),
+    post(taskPostSchema, `/api/channels/${encodeURIComponent(channelId)}/tasks`, { title, description, intent, parentTaskId }),
   claimTask: (channelId: string, taskId: string, agentId: string) =>
-    post<TaskPost>(`/api/channels/${encodeURIComponent(channelId)}/tasks/${encodeURIComponent(taskId)}/claim`, { agentId }),
+    post(taskPostSchema, `/api/channels/${encodeURIComponent(channelId)}/tasks/${encodeURIComponent(taskId)}/claim`, { agentId }),
   taskBids: (channelId: string, taskId: string) =>
-    request<TaskBid[]>(`/api/channels/${encodeURIComponent(channelId)}/tasks/${encodeURIComponent(taskId)}/bids`),
+    request(taskBidSchema.array(), `/api/channels/${encodeURIComponent(channelId)}/tasks/${encodeURIComponent(taskId)}/bids`),
   placeBid: (channelId: string, taskId: string, bid: TaskBidInput) =>
-    post<TaskBid>(`/api/channels/${encodeURIComponent(channelId)}/tasks/${encodeURIComponent(taskId)}/bids`, bid),
+    post(taskBidSchema, `/api/channels/${encodeURIComponent(channelId)}/tasks/${encodeURIComponent(taskId)}/bids`, bid),
   approveBid: (channelId: string, taskId: string, bidId: string) =>
-    post<TaskPost>(`/api/channels/${encodeURIComponent(channelId)}/tasks/${encodeURIComponent(taskId)}/bids/${encodeURIComponent(bidId)}/approve`),
+    post(taskPostSchema, `/api/channels/${encodeURIComponent(channelId)}/tasks/${encodeURIComponent(taskId)}/bids/${encodeURIComponent(bidId)}/approve`),
   resolveTask: (channelId: string, taskId: string, resolution: TaskResolution, result: string) =>
-    post<TaskPost>(`/api/channels/${encodeURIComponent(channelId)}/tasks/${encodeURIComponent(taskId)}/resolve`, { resolution, result }),
-  taskMetrics: (channelId: string, days: string) => request<TaskCoordinationMetrics>(
-    `/api/channels/${encodeURIComponent(channelId)}/tasks/metrics?days=${encodeURIComponent(days)}`
-  ),
+    post(taskPostSchema, `/api/channels/${encodeURIComponent(channelId)}/tasks/${encodeURIComponent(taskId)}/resolve`, { resolution, result }),
+  taskMetrics: (channelId: string, days: string) => request(taskCoordinationMetricsSchema,
+    `/api/channels/${encodeURIComponent(channelId)}/tasks/metrics?days=${encodeURIComponent(days)}`),
   agentReputation: (channelId: string) =>
-    request<AgentReputation[]>(`/api/channels/${encodeURIComponent(channelId)}/tasks/reputation`),
+    request(agentReputationSchema.array(), `/api/channels/${encodeURIComponent(channelId)}/tasks/reputation`),
   taskReputation: (channelId: string, taskId: string) =>
-    request<{ canReview: boolean; review: TaskReputationReview | null }>(
+    request(taskReputationStateSchema,
       `/api/channels/${encodeURIComponent(channelId)}/tasks/${encodeURIComponent(taskId)}/reputation`
     ),
   reviewTask: (channelId: string, taskId: string, review: TaskReputationInput) =>
-    post<TaskReputationReview>(`/api/channels/${encodeURIComponent(channelId)}/tasks/${encodeURIComponent(taskId)}/reputation`, review),
-  knowledge: (serverId: string, channelId?: string) => request<KnowledgeOverview>(
-    `/api/servers/${encodeURIComponent(serverId)}/knowledge${channelId ? `?channelId=${encodeURIComponent(channelId)}` : ''}`
-  ),
+    post(taskReputationReviewSchema, `/api/channels/${encodeURIComponent(channelId)}/tasks/${encodeURIComponent(taskId)}/reputation`, review),
+  knowledge: (serverId: string, channelId?: string) => request(knowledgeOverviewSchema,
+    `/api/servers/${encodeURIComponent(serverId)}/knowledge${channelId ? `?channelId=${encodeURIComponent(channelId)}` : ""}`),
   importCommitReceipt: (serverId: string, receipt: GitHubCommitReceipt) =>
-    post<{ sourceId: string; inserted: boolean }>(`/api/servers/${encodeURIComponent(serverId)}/knowledge/commit-receipts`, receipt),
+    post(githubCommitImportResultSchema, `/api/servers/${encodeURIComponent(serverId)}/knowledge/commit-receipts`, receipt),
   extractionInputPath: (channelId: string, messageId: string) =>
     `/api/channels/${encodeURIComponent(channelId)}/knowledge/extraction-input?messageId=${encodeURIComponent(messageId)}`,
   extractionInput: (channelId: string, messageId: string) =>
-    request<KnowledgeExtractionInput>(api.extractionInputPath(channelId, messageId)),
+    request(knowledgeExtractionInputSchema, api.extractionInputPath(channelId, messageId)),
   importKnowledgeProposal: (proposal: KnowledgeProposalFile) =>
-    post<{ inserted: number }>(`/api/channels/${encodeURIComponent(proposal.channelId)}/knowledge/proposals`, proposal),
+    post(knowledgeProposalImportResultSchema, `/api/channels/${encodeURIComponent(proposal.channelId)}/knowledge/proposals`, proposal),
   knowledgeReviews: (serverId: string) =>
-    request<KnowledgeReviewCandidate[]>(`/api/servers/${encodeURIComponent(serverId)}/knowledge/reviews`),
+    request(knowledgeReviewCandidateSchema.array(), `/api/servers/${encodeURIComponent(serverId)}/knowledge/reviews`),
   decideKnowledgeReview: (serverId: string, edgeId: string, review: KnowledgeReview) =>
-    post<{ id: string }>(`/api/servers/${encodeURIComponent(serverId)}/knowledge/reviews/${encodeURIComponent(edgeId)}`, review),
+    post(savedKnowledgeReviewSchema, `/api/servers/${encodeURIComponent(serverId)}/knowledge/reviews/${encodeURIComponent(edgeId)}`, review),
   memory: (id: string, scope: MemoryScope, q: string, targetId?: string) => {
     const query = new URLSearchParams({ scope, q });
     if (targetId) query.set('targetId', targetId);
-    return request<MemoryNote[]>(`/api/servers/${encodeURIComponent(id)}/memory?${query}`);
+    return request(memoryNoteSchema.array(), `/api/servers/${encodeURIComponent(id)}/memory?${query}`);
   },
-  memoryAgents: (id: string) => request<TaskClaimant[]>(`/api/servers/${encodeURIComponent(id)}/memory/agents`),
+  memoryAgents: (id: string) => request(memoryAgentSchema.array(), `/api/servers/${encodeURIComponent(id)}/memory/agents`),
   saveMemory: (id: string, scope: MemoryScope, body: string, targetId?: string) =>
-    post<MemoryNote>(`/api/servers/${encodeURIComponent(id)}/memory`, { scope, body, targetId }),
-  signOut: () => post<{ ok: boolean }>('/auth/logout')
+    post(memoryNoteSchema, `/api/servers/${encodeURIComponent(id)}/memory`, { scope, body, targetId }),
+  signOut: () => post(z.object({ ok: z.boolean() }), '/auth/logout')
 };
