@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { taskBidDraftSchema } from "./task-posts.js";
+import { taskBidDraftSchema, taskBidSchema } from "./task-posts.js";
 
 const id = z.string().uuid();
 
@@ -25,4 +25,7 @@ export const taskBidResponseSchema = z.object({
 
 export type TaskBidRequest = z.infer<typeof taskBidRequestSchema>;
 export type TaskBidResponse = z.infer<typeof taskBidResponseSchema>;
-export type TaskBidCandidate = { id: string; name: string; role: string };
+const candidate = z.object({ id, name: z.string().min(1), role: z.string() }).strict();
+export const taskBidCandidatesSchema = z.array(candidate);
+export const agentBidResultSchema = z.object({ bid: taskBidSchema.nullable() }).strict();
+export type TaskBidCandidate = z.infer<typeof candidate>;

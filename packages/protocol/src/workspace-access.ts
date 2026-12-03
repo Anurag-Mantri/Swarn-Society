@@ -1,5 +1,6 @@
 import { z } from "zod";
-import type { ChannelKind } from "./index.js";
+import { channelKindSchema } from "./channel-kind.js";
+import { channelRestrictionSchema } from "./channel-restrictions.js";
 
 export const workspaceAccountIdSchema = z.string().uuid();
 
@@ -13,10 +14,14 @@ export const workspacePermissions = {
   manageRoles: 1 << 6,
 } as const;
 
-export type WorkspaceAccess = {
-  permissions: number;
-  channels: { id: string; name: string; kind: ChannelKind }[];
-};
-export type WorkspaceRole = { id: string; name: string; permissions: number };
-export type WorkspaceMember = { id: string; handle: string; roleIds: string[] };
-export type ChannelRestriction = { roleId: string; denied: number };
+const mask = z.int().min(0).max(Object.values(workspacePermissions).reduce((a, b) => a | b, 0));
+export const workspaceAccessSchema = z.object({
+  permissions: mask, channels: z.array(z.object({ id: z.uuid(), name: z.string(), kind: channelKindSchema })),
+});
+export const workspaceRoleSchema = z.object({ id: z.uuid(), name: z.string(), permissions: mask });
+export const workspaceMemberSchema = z.object({ id: z.uuid(), handle: z.string(), roleIds: z.array(z.uuid()) });
+export const membershipResultSchema = z.object({ userId: z.uuid(), roleId: z.uuid() }).strict();
+export type WorkspaceAccess = z.infer<typeof workspaceAccessSchema>;
+export type WorkspaceRole = z.infer<typeof workspaceRoleSchema>;
+export type WorkspaceMember = z.infer<typeof workspaceMemberSchema>;
+export type ChannelRestriction = z.infer<typeof channelRestrictionSchema>;
