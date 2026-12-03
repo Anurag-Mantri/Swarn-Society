@@ -93,7 +93,7 @@ With the control plane's database configuration and a compiled server, run:
 pnpm --filter @swarmroom/server knowledge:backfill <workspace-uuid>
 ```
 
-The operator command adds sources for existing messages, task posts, assignments, and completions in one workspace. It reads metadata in batches and reports the number of new sources. Repeating the command preserves existing sources. Legacy message records carry agent display names, so the backfill omits agent authorship when no immutable agent ID was recorded. Historical files have no per-change actor or timestamp, so the backfill leaves their history empty. New changes continue to be recorded as they occur.
+The operator command adds sources for existing messages, task posts, assignments, and completions in one workspace. It reads metadata in batches and reports the number of new sources. Repeating the command preserves existing sources. Backfilled assignments link the recorded agent to the task. Historical task rows did not record who assigned it, so only an existing live assignment event can establish the assigner. Legacy message records carry agent display names, so the backfill omits agent authorship when no immutable agent ID was recorded. Historical files have no per-change actor or timestamp, so the backfill leaves their history empty. New changes continue to be recorded as they occur.
 
 ## Import a GitHub snapshot commit receipt
 
