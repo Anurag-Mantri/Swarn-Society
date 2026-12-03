@@ -1,3 +1,4 @@
+import { knowledgeReviewCandidateSchema, savedKnowledgeReviewSchema, type KnowledgeReview } from '@swarmroom/protocol';
 import { memoryNoteSchema, memoryAgentSchema, type MemoryScope } from '@swarmroom/protocol';
 import { knowledgeOverviewSchema, taskCoordinationMetricsSchema, taskClaimantSchema, taskPostSchema, taskBidSchema, type TaskBidInput, type TaskResolution } from '@swarmroom/protocol';
 import { workspaceSnapshotSchema, channelKindSchema, type ChannelKind } from '@swarmroom/protocol';
@@ -75,6 +76,10 @@ export const api = {
     `/api/channels/${encodeURIComponent(channelId)}/tasks/metrics?days=${encodeURIComponent(days)}`),
   knowledge: (serverId: string, channelId?: string) => request(knowledgeOverviewSchema,
     `/api/servers/${encodeURIComponent(serverId)}/knowledge${channelId ? `?channelId=${encodeURIComponent(channelId)}` : ""}`),
+  knowledgeReviews: (serverId: string) =>
+    request(knowledgeReviewCandidateSchema.array(), `/api/servers/${encodeURIComponent(serverId)}/knowledge/reviews`),
+  decideKnowledgeReview: (serverId: string, edgeId: string, review: KnowledgeReview) =>
+    post(savedKnowledgeReviewSchema, `/api/servers/${encodeURIComponent(serverId)}/knowledge/reviews/${encodeURIComponent(edgeId)}`, review),
   memory: (id: string, scope: MemoryScope, q: string, targetId?: string) => {
     const query = new URLSearchParams({ scope, q });
     if (targetId) query.set('targetId', targetId);
