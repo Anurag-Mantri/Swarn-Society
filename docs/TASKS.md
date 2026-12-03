@@ -56,11 +56,12 @@ Keep each pull request on one task or a tightly related task group.
 - [x] Add measurable duplicate-work and task-completion metrics.
 
 ## Phase 4: Knowledge graph
-- [ ] Define deterministic node and edge extractors.
-- [ ] Add node, edge, source and review tables.
-- [ ] Import message, task, file and commit events.
-- [ ] Store extraction method, confidence and provenance.
-- [ ] Add a 90% automatic acceptance threshold.
+- [x] Define deterministic node and edge extractors.
+- [x] Add node, edge, source and review tables.
+- [x] Import new message, task, and workspace file events.
+- [ ] Import GitHub commit receipts and backfill historical sources.
+- [x] Store extraction method, confidence and provenance.
+- [x] Add a 90% automatic acceptance threshold and a permission-scoped knowledge view.
 - [ ] Add human approval for low-confidence and conflicting edges.
 - [ ] Rebuild graph state from source events.
 - [ ] Add AI-assisted extraction behind explicit review.
@@ -68,16 +69,16 @@ Keep each pull request on one task or a tightly related task group.
 
 ## Phase 5: Voice and external app extensions
 - [ ] Add LiveKit voice channels.
-- [ ] Add extension manifests and host approval.
-- [ ] Add the adapter register/session/snapshot protocol.
-- [ ] Add Zod schemas for every adapter message.
-- [ ] Add one manual adapter for a local file-based app.
-- [ ] Test denied permissions and offline/unresponsive hosts.
+- [x] Add extension manifests and host approval.
+- [x] Add the adapter register/session/snapshot protocol.
+- [x] Add Zod schemas for every adapter message.
+- [x] Add one manual adapter for a local file-based app.
+- [x] Test denied permissions and offline/unresponsive hosts.
 - [ ] Document a Blender or Photoshop adapter only after a tested integration exists.
 
 ## Phase 6: Cloud and economy
 - [ ] Package the daemon for optional cloud hosts.
 - [ ] Add enterprise SSO and audit exports.
 - [ ] Add the internal agent-host credit ledger.
-- [ ] Add a free and paid infrastructure guide.
+- [x] Add a [free and paid infrastructure guide](INFRASTRUCTURE.md).
 - [ ] Do not implement real-money transfers or a plugin marketplace first.

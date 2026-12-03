@@ -65,18 +65,21 @@ Postgres with Drizzle ORM. IDs are UUIDs; all tables have `created_at`. The prot
 |---|---|---|
 | `knowledge_nodes` | id, server_id, kind, label, canonical_key?, confidence | kinds: person, agent, task, decision, file, channel, team, event |
 | `knowledge_edges` | id, server_id, from_node_id, to_node_id, relation, confidence, method | `method`: deterministic or inferred |
-| `knowledge_sources` | id, node_id or edge_id, source_type, source_id, evidence | Provenance for every fact |
-| `knowledge_reviews` | id, target_kind, target_id, reviewer_id, decision, reason | Approval or rejection of low-confidence relationships |
+| `knowledge_sources` | id, server_id, channel_id?, source_type, source_id, structured event, method, occurred_at, extracted_at | Immutable source identifiers |
+| `knowledge_node_sources`, `knowledge_edge_sources` | server_id, fact ID, source ID | Many sources can support a fact. Composite foreign keys keep the fact and source in the same workspace. |
+| `knowledge_reviews` | id, server_id, edge_id, reviewer_id, decision, reason, reviewed_at | Approval or rejection of low-confidence relationships |
 
 Deterministic edges require no model call and must include an attributable source. AI-created edges remain pending below the configured confidence threshold.
 
 ## External app extensions
 | Table | Key fields | Notes |
 |---|---|---|
-| `app_extensions` | id, server_id, name, manifest_json, owner_id, enabled | Manually registered by a server admin |
-| `extension_adapters` | id, extension_id, host_id, protocol_version, capabilities_json, status | Host-provided adapter instance |
-| `extension_sessions` | id, adapter_id, channel_id, task_id?, external_app, external_resource, status | One active collaboration session |
-| `extension_snapshots` | id, session_id, snapshot_key, source_uri, hash, created_at | Captures work outside the code workspace |
+| `extension_manifests` | id, server_id, slug, version, manifest, registered_by, created_at | Immutable version registered with server agent-management permission. |
+| `host_extension_approvals` | host_id, manifest_id, capabilities, approved_by, approved_at | Version-specific consent and capability subset from the registered host owner. |
+| `extension_adapters` | id, manifest_id, host_id, registered_at | Adapter identity bound to one host and manifest. |
+| `extension_sessions` | id, adapter_id, channel_id, connection_id, started_at, stopped_at? | Session scoped to the authenticated host socket. |
+| `extension_resources` | id, session_id, resource_type, extension, byte_length, reported_at | Descriptor for a resource declared by the approved manifest. |
+| `extension_snapshots` | id, session_id, resource_id, format, sha256, byte_length, created_at | Snapshot metadata and provenance. |
 
 ## Indexes to add early
 `messages (channel_id, created_at desc)`, `agent_hosts (agent_id, priority)`, `usage (requester_id, at)`, `tasks (server_id, status)`.

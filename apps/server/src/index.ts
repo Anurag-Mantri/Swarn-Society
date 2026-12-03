@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { channel as diagnosticsChannel } from "node:diagnostics_channel";
 import cookie from "@fastify/cookie";
 import rateLimit from "@fastify/rate-limit";
@@ -19,7 +20,6 @@ import {
   hosts,
   memberRoles,
   members,
-  messages,
   roles,
   sessions,
   users,
@@ -27,7 +27,10 @@ import {
 } from "./db/schema.js";
 import { allPermissions, defaultMemberPermissions, permissions } from "./permissions.js";
 import { hasChannelPermission, hasServerPermission } from "./channel-access.js";
+import { mentionedAgentNames, storeMessage } from "./messages/storage.js";
 import { threadRootExists } from "./message-threads.js";
+import { extensionManifestRoutes } from "./routes/extension-manifests.js";
+import { knowledgeOverviewRoutes } from "./routes/knowledge-overview.js";
 import { messageHistoryRoutes } from "./routes/message-history.js";
 import { channelRestrictionRoutes } from "./routes/channel-restrictions.js";
 import { workspaceCollaborationRoutes } from "./routes/workspace-collaboration.js";
@@ -37,6 +40,7 @@ import { taskBidRoutes } from "./routes/task-bids.js";
 import { taskPostRoutes } from "./routes/task-posts.js";
 import { workspaceFileRoutes } from "./routes/workspace-files.js";
 import { workspaceDirectoryRoutes } from "./routes/workspace-directory.js";
+import { closeAdapterSessions, handleAdapterFrame, type AdapterConnection } from "./extensions/adapter-session.js";
 import { createSecret, hashSecret } from "./security.js";
 
 export const app = Fastify({
@@ -54,6 +58,8 @@ await app.register(websocket, {
 });
 await app.register(channelRestrictionRoutes);
 await app.register(messageHistoryRoutes);
+await app.register(knowledgeOverviewRoutes);
+await app.register(extensionManifestRoutes);
 await app.register(workspaceDirectoryRoutes);
 await app.register(workspaceFileRoutes);
 await app.register(taskPostRoutes);
@@ -62,10 +68,8 @@ await app.register(taskResolutionRoutes);
 await app.register(taskMetricsRoutes);
 await app.register(workspaceCollaborationRoutes);
 
-type HostConnection = {
+type HostConnection = AdapterConnection & {
   socket: WebSocket;
-  hostId: string;
-  tokenHash: string;
   supportsThreads: boolean;
 };
 
@@ -511,6 +515,13 @@ app.get("/ws", { websocket: true }, (socket: WebSocket, request) => {
   let connection: HostConnection | UserConnection | null = null;
 
   const close = () => {
+    if (connection && "hostId" in connection) {
+      const cleanup = closeAdapterSessions(connection.connectionId).catch((error: unknown) => {
+        app.log.error({ error }, "Could not close adapter sessions");
+      });
+      pendingHostStatusUpdates.add(cleanup);
+      void cleanup.then(() => pendingHostStatusUpdates.delete(cleanup));
+    }
     if (connection && "hostId" in connection && hostConnections.delete(connection)) {
       const closingConnection = connection;
       const statusUpdate = db.update(hosts).set({ status: "offline" }).where(and(
@@ -650,7 +661,7 @@ app.get("/ws", { websocket: true }, (socket: WebSocket, request) => {
           return;
         }
         connection = {
-          socket, hostId: host.id, tokenHash: host.tokenHash,
+          socket, hostId: host.id, tokenHash: host.tokenHash, connectionId: randomUUID(),
           supportsThreads: (frame.version ?? 1) >= threadedHostProtocolVersion,
         };
         hostConnections.add(connection);
@@ -660,6 +671,16 @@ app.get("/ws", { websocket: true }, (socket: WebSocket, request) => {
 
       if (!connection) {
         socket.close(1008, "Connection not registered");
+        return;
+      }
+
+      if (frame.t === "adapter.register" || frame.t === "adapter.session.start" || frame.t === "adapter.resource" ||
+          frame.t === "adapter.snapshot" || frame.t === "adapter.session.stop") {
+        if ("hostId" in connection) {
+          const result = await handleAdapterFrame(connection, frame);
+          if (socket.readyState === 1) socket.send(JSON.stringify(result));
+          else if (frame.t === "adapter.session.start") await closeAdapterSessions(connection.connectionId);
+        }
         return;
       }
 
@@ -734,14 +755,13 @@ app.get("/ws", { websocket: true }, (socket: WebSocket, request) => {
           socket.send(JSON.stringify({ t: "error", code: "invalid_thread", message: "Thread root not found in this channel" }));
           return;
         }
-        const [message] = await db.insert(messages).values({
+        const message = await storeMessage({
           channelId: frame.channelId,
           threadId: frame.threadId,
           authorKind: "user",
           authorId: connection.userId,
           body: frame.text,
-        }).returning({ id: messages.id });
-        if (!message) throw new Error("Message insert did not return an ID");
+        }, channel.serverId, { kind: "person", id: connection.userId });
         const notification = {
           t: "msg",
           id: message.id,
@@ -752,10 +772,7 @@ app.get("/ws", { websocket: true }, (socket: WebSocket, request) => {
         await broadcastChannel(frame.channelId, notification, connection.userId);
 
         if (!await hasChannelPermission(channel, connection.userId, permissions.invokeAgents)) return;
-        const mentions = [...frame.text.matchAll(/(?:^|\s)@([a-zA-Z0-9_-]+)/g)]
-          .map((match) => match[1])
-          .filter((name): name is string => Boolean(name));
-        for (const agentName of mentions) {
+        for (const agentName of mentionedAgentNames(frame.text)) {
           const routes = await db.select({ hostId: agentHosts.hostId, ownerId: hosts.ownerId })
             .from(agents)
             .innerJoin(agentHosts, eq(agentHosts.agentId, agents.id))
@@ -796,7 +813,9 @@ app.get("/ws", { websocket: true }, (socket: WebSocket, request) => {
 
       if (frame.t === "reply") {
         if (!("hostId" in connection)) return;
-        const routes = await db.select({ id: channels.id, serverId: agents.serverId, ownerId: hosts.ownerId })
+        const routes = await db.select({
+          id: channels.id, serverId: agents.serverId, ownerId: hosts.ownerId, agentId: agents.id,
+        })
           .from(agents)
           .innerJoin(agentHosts, eq(agentHosts.agentId, agents.id))
           .innerJoin(hosts, eq(hosts.id, agentHosts.hostId))
@@ -824,15 +843,14 @@ app.get("/ws", { websocket: true }, (socket: WebSocket, request) => {
           socket.send(JSON.stringify({ t: "error", code: "invalid_thread", message: "Thread root not found in this channel" }));
           return;
         }
-        const [message] = await db.insert(messages).values({
+        const message = await storeMessage({
           channelId: frame.channelId,
           threadId: frame.threadId,
           authorKind: "agent",
           authorId: frame.agent,
           hostId: connection.hostId,
           body: frame.text,
-        }).returning({ id: messages.id });
-        if (!message) throw new Error("Message insert did not return an ID");
+        }, route.serverId, { kind: "agent", id: route.agentId });
         await broadcastChannel(frame.channelId, {
           t: "msg",
           id: message.id,

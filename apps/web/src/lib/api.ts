@@ -1,4 +1,4 @@
-import { taskCoordinationMetricsSchema, taskClaimantSchema, taskPostSchema, taskBidSchema, type TaskBidInput, type TaskResolution } from '@swarmroom/protocol';
+import { knowledgeOverviewSchema, taskCoordinationMetricsSchema, taskClaimantSchema, taskPostSchema, taskBidSchema, type TaskBidInput, type TaskResolution } from '@swarmroom/protocol';
 import { workspaceSnapshotSchema, channelKindSchema, type ChannelKind } from '@swarmroom/protocol';
 import { z } from 'zod';
 
@@ -72,5 +72,7 @@ export const api = {
     post(taskPostSchema, `/api/channels/${encodeURIComponent(channelId)}/tasks/${encodeURIComponent(taskId)}/resolve`, { resolution, result }),
   taskMetrics: (channelId: string, days: string) => request(taskCoordinationMetricsSchema,
     `/api/channels/${encodeURIComponent(channelId)}/tasks/metrics?days=${encodeURIComponent(days)}`),
+  knowledge: (serverId: string, channelId?: string) => request(knowledgeOverviewSchema,
+    `/api/servers/${encodeURIComponent(serverId)}/knowledge${channelId ? `?channelId=${encodeURIComponent(channelId)}` : ""}`),
   signOut: () => post(z.object({ ok: z.boolean() }), '/auth/logout')
 };

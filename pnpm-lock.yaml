@@ -224,6 +224,9 @@ importers:
       '@hocuspocus/server':
         specifier: ^4.9.0
         version: 4.9.0(y-protocols@1.0.7(yjs@13.6.33))(yjs@13.6.33)
+      '@swarmroom/knowledge-graph':
+        specifier: workspace:*
+        version: link:../../packages/knowledge-graph
       '@swarmroom/protocol':
         specifier: workspace:*
         version: link:../../packages/protocol
@@ -349,6 +352,22 @@ importers:
       ws:
         specifier: 8.23.0
         version: 8.23.0
+
+  packages/knowledge-graph:
+    dependencies:
+      zod:
+        specifier: ^4.6.6
+        version: 4.6.7
+    devDependencies:
+      '@types/node':
+        specifier: ^22.15.30
+        version: 22.20.5
+      typescript:
+        specifier: ^5.8.3
+        version: 5.9.3
+      vitest:
+        specifier: ^4.1.12
+        version: 4.1.12(@opentelemetry/api@1.10.0)(@types/node@22.20.5)(vite@8.4.0(@types/node@22.20.5)(esbuild@0.28.2)(tsx@4.23.15))
 
   packages/protocol:
     dependencies:

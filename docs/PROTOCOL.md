@@ -103,3 +103,37 @@ Workspace owners can download a saved snapshot from `GET /api/servers/:serverId/
 Claims and bid approvals both reject assignments when the channel already has an active claim for the same normalized intent or the agent has an active task in any channel. Missing intent defaults to the title. Resolving the task releases the intent and the agent's capacity.
 
 `GET /api/channels/:channelId/tasks/metrics?days=7|30|90` returns channel task counts, mean time to completion, and assignment blocks. The UTC window defaults to 30 days and includes today. Task totals use the date the task was posted. Rejection totals count attempts on the UTC day of rejection, so retries may increase them. The route requires channel read permission.
+
+## Knowledge overview
+
+`GET /api/servers/:serverId/knowledge` returns `{sources, nodes, edges}` for the latest 20 visible sources. An optional `channelId` limits the view to one readable channel. Edges expose the IDs of their visible supporting sources. The automatic view includes only deterministic edges with confidence of at least 90 and no recorded conflict. The route does not return original message text, task results, or file contents.
+
+## Host-owned adapter sessions
+
+| Frame | Fields |
+|---|---|
+| `adapter.register` | `adapterId`, `manifestId`, `protocolVersion` (1) |
+| `adapter.session.start` | `adapterId`, `sessionId`, `channelId` |
+| `adapter.resource` | `sessionId`, `resourceId`, declared `resourceType`, declared `extension`, `byteLength` |
+| `adapter.snapshot` | `sessionId`, `resourceId`, `snapshotId`, declared `format`, `sha256`, `byteLength` |
+| `adapter.session.stop` | `sessionId` |
+| `adapter.ack` | Server reply with `action` and the corresponding record `id` |
+
+Only a registered host connection can send adapter frames. Sessions are pinned to the host connection and require channel send access in the manifest's workspace. Resource and snapshot metadata are validated against the manifest and current host approval. The reported byte length is capped at 32 MiB. These frames carry identifiers and metadata, with no paths, embedded content, credentials, or executable commands.
+## Extension manifests and host consent
+
+These HTTP routes require a user session. Path IDs are UUIDs. A manifest record
+contains `id`, `serverId`, `registeredBy`, `slug`, `version`, `manifest`, and
+`createdAt`. An approval record contains `hostId`, `manifestId`, `approvedBy`,
+`capabilities`, and `approvedAt`. Timestamps are ISO 8601 strings.
+
+| Method and path | Request and response |
+|---|---|
+| `GET /api/servers/:serverId/extensions` | Workspace readers receive an array of manifest records. |
+| `POST /api/servers/:serverId/extensions` | Requires agent management. Send a manifest matching `extensionManifestSchema` with its slug, name, version, protocol version, operating systems, resources, capabilities and any required snapshot format. Returns the immutable record with 201. Reusing a workspace slug and version returns 409. |
+| `GET /api/hosts/:hostId/extensions` | The host owner receives an array of current approval records. |
+| `PUT /api/hosts/:hostId/extensions/:manifestId/approval` | The owner of a non-revoked host must have read access to the manifest's workspace. Send `{capabilities}` matching `extensionApprovalSchema` with a nonempty subset of the version's declared capabilities. Returns the saved approval with 200. A subsequent PUT replaces that version's capability set. Undeclared capabilities return 400. |
+| `DELETE /api/hosts/:hostId/extensions/:manifestId/approval` | The host owner revokes that version's approval. Returns 204 with an empty body, including when the approval is already absent. |
+
+Each new manifest version needs its own host approval. The manifest format and
+a complete example are in [Extensions](EXTENSIONS.md).
