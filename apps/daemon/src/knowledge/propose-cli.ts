@@ -1,10 +1,11 @@
+import { HostTokenCaps } from "../budgets/host-token-caps.js";
 import { mkdtemp, readFile, rm, stat } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { knowledgeExtractionInputSchema } from "@swarmroom/protocol";
 import { LocalAuditLog } from "../audit-log.js";
 import { LocalBudgetLedger } from "../budget-ledger.js";
-import { loadAgentBudgetPolicies, loadDaemonConfig, loadSandboxConfig } from "../config.js";
+import { loadAgentBudgetPolicies, loadDaemonConfig, loadHostTokenPolicies, loadSandboxConfig } from "../config.js";
 import { createSystemAgentSecretKeychain } from "../keychain.js";
 import { LocalProviderEgressBroker } from "../provider-broker.js";
 import { createPodmanSandboxBackend } from "../sandbox/podman.js";
@@ -22,7 +23,8 @@ try {
   if (!sandbox || !config.agents.includes(agent)) throw new Error("Agent sandbox unavailable");
   const secrets = await createSystemAgentSecretKeychain(config.controlPlaneUrl.host);
   const budgets = new LocalBudgetLedger(loadAgentBudgetPolicies(process.env, config.agents));
-  const broker = new LocalProviderEgressBroker(secrets, globalThis.fetch, budgets);
+  const hostCaps = new HostTokenCaps(loadHostTokenPolicies(process.env, config.agents));
+  const broker = new LocalProviderEgressBroker(secrets, globalThis.fetch, budgets, hostCaps);
   scratch = await mkdtemp(join(tmpdir(), "swarmroom-knowledge-"));
   const backend = await createPodmanSandboxBackend({ image: sandbox.image, workspaces: new Map([[agent, scratch]]) }, broker);
   const result = await proposeTaskReferences(input, agent, new SandboxRunner(backend), AbortSignal.timeout(60_000), new LocalAuditLog());
