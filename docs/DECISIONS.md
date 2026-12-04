@@ -227,3 +227,45 @@ Date: 2026-11-25
 Context: The graph needs commit provenance from private repositories where GitHub access belongs to the host.
 Decision: Have the host CLI read the dedicated snapshot branch with a repository-scoped read token. Import the resulting metadata through the workspace owner's authenticated session. Record the user as the reporter.
 Consequences: The control plane can show commit provenance without requesting the installation token. It trusts the workspace owner's submission and attributes the receipt to that user.
+
+### D-035: Model proposals use explicit, channel-scoped extraction
+Status: Accepted
+Date: 2026-11-25
+Context: The graph needs hypotheses from chat while preserving host ownership over provider access and channel restrictions over message content.
+Decision: Export one message excerpt and a bounded list of task titles from its channel. Run model extraction on demand in the host sandbox, then import only proposed task IDs and scores for human review.
+Consequences: Model outputs cannot create tasks or invoke agents. High-scoring proposals follow the same review requirement as low-scoring proposals. The shared graph excludes pending proposals and their source metadata.
+
+### D-036: Agent reputation is based on scoped task reviews
+Status: Accepted
+Date: 2026-11-25
+Context: Agent outcomes need useful evidence without allowing self-rated assignments or publishing private task details across the workspace.
+Decision: Let a task author record one review of another person's agent after completion. Record reported test outcomes, reviewed feedback, and merged GitHub pull request links as separate signals. Count duplicate pull request links once per agent in the channel.
+Consequences: People with channel access can compare aggregate counts. The task author can see individual review details. Reviews do not change routing or assignment automatically.
+
+### D-037: Task delegation stays within its task channel
+Status: Accepted
+Date: 2026-11-25
+Context: A task author or an assigned agent's owner may break work into subtasks without creating an unbounded chain or crossing channel permissions.
+Decision: Store the immutable parent reference and derive a depth of up to three from the locked parent record. Require an open parent, channel send permission, and authorization as its author or the assigned agent's owner.
+Consequences: Delegation creates a task post and follows the normal claim workflow. Closing a parent prevents new direct subtasks. Existing children keep their own lifecycle.
+
+### D-038: Hosts reserve tokens before capped provider requests
+Status: Accepted
+Date: 2026-11-25
+Context: Requester quotas exempt an agent's owner and do not bound the aggregate work sent to one agent from different users.
+Decision: Support host-configured task and rolling per-agent token caps. Reserve the conservative request bound in a private SQLite transaction before calling the provider. Limit capped requests to the existing text routes and a bounded input shape.
+Consequences: The host caps also cover the owner and local extraction. They persist across restarts and share accounting with other daemon processes in the same state directory. Provider usage reports remain display-only at the control plane.
+
+### D-039: LiveKit join tokens are signed on an authorized host
+Status: Accepted
+Date: 2026-11-25
+Context: Voice requires LiveKit join credentials while the control plane needs to enforce channel access.
+Decision: Let the workspace owner select one of their connected, consented voice hosts. Check channel read and send permissions on new joins. Ask the selected host to sign one short-lived room token with its OS-keychain credential.
+Consequences: The control plane stores the host association. New joins require the selected host to be online. Media flows between browsers and LiveKit, which manages established sessions.
+
+### D-040: Enterprise sign-in uses workspace-specific OIDC clients
+Status: Accepted
+Date: 2026-11-25
+Context: Companies need sign-in through a trusted identity provider without giving the control plane provider client secrets.
+Decision: Configure one public OIDC client per enabled workspace. Use the authorization code flow with S256 PKCE, a workspace-specific callback, signed attempt cookie, nonce, and verified ID token. Bind members to issuer and subject.
+Consequences: A valid first sign-in grants the default Member role in that workspace. Changing membership policies applies on the next SSO sign-in. GitHub identities remain independent.

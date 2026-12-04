@@ -4,6 +4,12 @@ JSON over WebSocket at `/ws`. Every message has a `t` field naming its type. All
 
 Connection roles are decided by the first message: `hello` makes a **user** connection, `host` makes a **host** connection.
 
+
+## Workspace SSO
+
+`GET /auth/sso/:serverId` starts an authorization-code exchange for a configured workspace. `GET /auth/sso/:serverId/callback` consumes the provider response and starts an eight-hour session. Clients can link to `/?sso=<workspace-uuid>` to show the workspace sign-in button. A successful callback redirects to `/?workspace=<workspace-uuid>`.
+
+
 ## Implemented (prototype)
 
 ### Client -> server
@@ -104,6 +110,14 @@ Claims and bid approvals both reject assignments when the channel already has an
 
 `GET /api/channels/:channelId/tasks/metrics?days=7|30|90` returns channel task counts, mean time to completion, and assignment blocks. The UTC window defaults to 30 days and includes today. Task totals use the date the task was posted. Rejection totals count attempts on the UTC day of rejection, so retries may increase them. The route requires channel read permission.
 
+Task creation may include `parentTaskId` to post a subtask. Its parent must be open and in the same task channel. The author or the assigned agent's owner may create the subtask with channel send permission. The server derives `delegationDepth` from the parent. Root tasks have a null parent and depth 0, and depth 3 is the maximum. Task responses include `parentTaskId` and `delegationDepth`.
+
+
+`GET /api/channels/:channelId/tasks/reputation` returns per-agent counts of reviewed tasks, helpful and needs-work feedback, passed and failed tests, and distinct merged pull requests in the channel. Channel read permission applies.
+
+`GET /api/channels/:channelId/tasks/:taskId/reputation` returns `{canReview, review}` to the task author. `POST` accepts `{feedback?, tests?, mergedPullRequest?}` with at least one signal. Feedback is `helpful` or `needs_work`. Tests are `passed` or `failed`. A merged pull request is an HTTPS GitHub pull request URL. To submit a review, the task author needs channel send permission and the completed assignment must belong to another person's agent. The saved review includes task and reviewer UUIDs, the nullable signals and an ISO timestamp. Identical retries return the saved review. A changed review receives 409.
+
+
 ## Knowledge overview
 
 `GET /api/servers/:serverId/knowledge` returns `{sources, nodes, edges}` for the latest 20 visible sources. An optional `channelId` limits the view to one readable channel. Edges expose the IDs of their visible supporting sources. The automatic view includes only deterministic edges with confidence of at least 90 and no recorded conflict. Human-approved edges are visible when the reader can access all supporting sources. Rejected edges are suppressed. The route does not return original message text, task results, or file contents.
@@ -113,6 +127,20 @@ Claims and bid approvals both reject assignments when the channel already has an
 `POST /api/servers/:serverId/knowledge/reviews/:edgeId` records `{decision, reason?}`. The decision is `approved` or `rejected`. The workspace stores the reviewer and timestamp. A decision is final. The same reviewer retrying an identical request receives the existing decision. A different decision or a review of an automatically accepted edge returns 409.
 
 `POST /api/servers/:serverId/knowledge/commit-receipts` accepts `{serverId, repositoryId, branch, commitSha, committedAt}`. The workspace owner submits metadata read by the host-side GitHub CLI. The branch must match the workspace's dedicated snapshot branch. The server records the authenticated reporter and deduplicates by workspace, repository, and commit. It returns `{sourceId, inserted}` (a lowercase 64-character hexadecimal source ID and a boolean) with 201 for a new receipt, 200 for an identical retry, or 409 when the existing source metadata differs.
+
+
+`GET /api/channels/:channelId/knowledge/extraction-input?messageId=<uuid>` downloads `{serverId, channelId, messageId, excerpt, tasks}`. A workspace role manager with channel read permission may export one message excerpt up to 1,800 characters and up to eight recent task IDs and titles from the same task channel.
+
+`POST /api/channels/:channelId/knowledge/proposals` accepts `{serverId, channelId, messageId, references: [{taskId, confidence}]}`. It allows up to eight unique task IDs in the same task channel and requires the same permissions as export. The confidence is an integer from 0 to 100. The server returns `{inserted}` with the integer number of new relationships (0–8) and status 201 for a new import, 200 for an identical retry, or 409 when a stored proposal differs. All imported relationships require human review.
+
+
+## Voice channels
+
+`GET /api/servers/:serverId/voice` returns `{hostId, hosts: [{id, machineLabel, connected}]}` for the owner's registered hosts. `PUT` accepts `{hostId}`, where `null` disables new joins, and returns the saved selection. Only the workspace owner may read or change these settings.
+
+`POST /api/channels/:channelId/voice/join` returns `{url, token, canPublish}` for a readable voice channel. Channel send permission controls microphone publishing. The control plane requests a token from the selected owner's authenticated host and rechecks access before returning it. The token lasts two minutes for initial connection, grants access to one room, and omits administration and data publishing privileges.
+
+An issuer-enabled host sets `voice: true` in its registration frame. The server sends `voice.token.request` with `requestId, serverId, channelId, userId, displayName, canPublish`. The same connection returns `voice.token.response` with `requestId` and a `grant` containing `{url, token}`, or `null` when it declines. Only a configured LiveKit URL and a short-lived participant token leave the host.
 
 
 ## Host-owned adapter sessions

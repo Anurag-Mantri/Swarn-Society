@@ -1,9 +1,12 @@
 import { z } from "zod";
 
+export const maximumTaskDelegationDepth = 3;
+
 export const createTaskPostSchema = z.object({
   title: z.string().trim().min(1).max(160),
   description: z.string().trim().max(4000).default(""),
   intent: z.string().trim().min(1).max(160).optional(),
+  parentTaskId: z.string().uuid().optional(),
 }).strict();
 
 export const claimTaskPostSchema = z.object({ agentId: z.string().uuid() }).strict();
@@ -19,6 +22,8 @@ export const resolveTaskPostSchema = z.object({
 export const taskPostSchema = z.object({
   id: z.uuid(),
   channelId: z.uuid(),
+  parentTaskId: z.uuid().nullable(),
+  delegationDepth: z.int().min(0).max(maximumTaskDelegationDepth),
   createdBy: z.uuid(),
   title: z.string(),
   description: z.string(),
@@ -31,6 +36,8 @@ export const taskPostSchema = z.object({
   resolvedAt: z.iso.datetime().nullable(),
   resolvedBy: z.uuid().nullable(),
   result: z.string().nullable(),
+}).refine(task => (task.parentTaskId === null) === (task.delegationDepth === 0) && task.parentTaskId !== task.id, {
+  message: "Root tasks have no parent and depth zero. Subtasks require a distinct parent and positive depth.",
 });
 export type TaskPost = z.infer<typeof taskPostSchema>;
 

@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { adapterAckSchema, adapterFrames } from "./adapter-frames.js";
+import { voiceTokenRequestSchema, voiceTokenResponseSchema } from "./voice.js";
 
 const text = (max: number) => z.string().trim().min(1).max(max);
 const threadId = z.string().uuid().optional();
@@ -25,6 +26,7 @@ export const hostSchema = z.object({
   machine: text(100),
   agents: z.array(text(100)).min(1).max(100),
   version: z.number().int().positive().optional(),
+  voice: z.literal(true).optional(),
 }).strict();
 
 export const hostHeartbeatSchema = z.object({
@@ -111,6 +113,7 @@ export const hostClientFrameSchema = z.discriminatedUnion("t", [
   hostHeartbeatSchema,
   agentUsageSchema,
   replySchema,
+  voiceTokenResponseSchema,
   ...adapterFrames,
 ]);
 
@@ -118,6 +121,7 @@ export const hostServerFrameSchema = z.discriminatedUnion("t", [
   taskSchema,
   hostRegisteredSchema,
   adapterAckSchema,
+  voiceTokenRequestSchema,
   errorSchema,
 ]);
 
@@ -128,6 +132,7 @@ export const inboundFrameSchema = z.discriminatedUnion("t", [
   agentUsageSchema,
   messageSchema,
   replySchema,
+  voiceTokenResponseSchema,
   ...adapterFrames,
 ]);
 
@@ -159,3 +164,7 @@ export type { CreditAccount } from "./credits.js";
 export * from "./audit.js";
 export * from "./memory.js";
 export * from "./github-receipt.js";
+export * from "./knowledge-proposals.js";
+export * from "./task-reputation.js";
+export * from "./voice.js";
+export { workspaceSsoIdSchema } from "./workspace-sso.js";

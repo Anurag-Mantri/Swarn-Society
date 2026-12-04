@@ -1,5 +1,8 @@
+import { HostTokenCaps } from "./budgets/host-token-caps.js";
+import { createVoiceIssuer, loadVoiceConfig, type VoiceTokenIssuer } from "./voice/issuer.js";
+import { createVoiceKeychain } from "./voice/keychain.js";
 import { createSystemHostTokenKeychain } from "./keychain.js";
-import { loadAgentBudgetPolicies, loadDaemonConfig, loadSandboxConfig } from "./config.js";
+import { loadAgentBudgetPolicies, loadDaemonConfig, loadHostTokenPolicies, loadSandboxConfig } from "./config.js";
 import { HostClient } from "./host-client.js";
 import { SandboxRunner } from "./sandbox/runner.js";
 import { createPodmanSandboxBackend } from "./sandbox/podman.js";
@@ -17,16 +20,25 @@ async function main(): Promise<void> {
 
   const sandboxConfig = loadSandboxConfig(process.env, config.agents);
   const budgets = new LocalBudgetLedger(loadAgentBudgetPolicies(process.env, config.agents));
+  const hostCaps = new HostTokenCaps(loadHostTokenPolicies(process.env, config.agents));
   const secrets = sandboxConfig
     ? await createSystemAgentSecretKeychain(config.controlPlaneUrl.host)
     : undefined;
-  const broker = secrets ? new LocalProviderEgressBroker(secrets, globalThis.fetch, budgets) : undefined;
+  const broker = secrets ? new LocalProviderEgressBroker(secrets, globalThis.fetch, budgets, hostCaps) : undefined;
   const sandbox = sandboxConfig && broker
     ? await createPodmanSandboxBackend(sandboxConfig, broker)
     : undefined;
   const fileAdapter = loadFileAdapterConfig(process.env.SWARMROOM_FILE_ADAPTER);
+  const voiceConfig = loadVoiceConfig(process.env);
+  let voiceIssuer: VoiceTokenIssuer | undefined;
+  if (voiceConfig) {
+    const keychain = await createVoiceKeychain(config.controlPlaneUrl.host);
+    const credentials = keychain.load();
+    if (!credentials) throw new Error("Store the LiveKit signing credential in the host OS keychain.");
+    voiceIssuer = createVoiceIssuer(voiceConfig, credentials);
+  }
   const client = new HostClient(
-    config, token, new SandboxRunner(sandbox), new LocalAuditLog(), fileAdapter && createFileAdapter(fileAdapter),
+    config, token, new SandboxRunner(sandbox), new LocalAuditLog(), fileAdapter && createFileAdapter(fileAdapter), voiceIssuer,
   );
   const stop = () => client.stop();
   process.once("SIGINT", stop);

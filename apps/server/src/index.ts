@@ -9,6 +9,9 @@ import Fastify from "fastify";
 import type { WebSocket } from "ws";
 import { z } from "zod";
 import { alias } from "drizzle-orm/pg-core";
+import { loadOidcWorkspaces } from "./auth/oidc-settings.js";
+import { setSessionCookie } from "./auth/session-cookie.js";
+import { workspaceOidcRoutes } from "./routes/oidc.js";
 import { requireUser, getUserBySessionSecret } from "./auth.js";
 import { config } from "./config.js";
 import { db, pool } from "./db/index.js";
@@ -34,6 +37,7 @@ import { memoryRoutes } from "./routes/memory.js";
 import { auditExportRoutes } from "./routes/audit-export.js";
 import { extensionManifestRoutes } from "./routes/extension-manifests.js";
 import { knowledgeCommitRoutes } from "./routes/knowledge-commits.js";
+import { knowledgeProposalRoutes } from "./routes/knowledge-proposals.js";
 import { knowledgeReviewRoutes } from "./routes/knowledge-review.js";
 import { knowledgeOverviewRoutes } from "./routes/knowledge-overview.js";
 import { messageHistoryRoutes } from "./routes/message-history.js";
@@ -42,18 +46,31 @@ import { workspaceCollaborationRoutes } from "./routes/workspace-collaboration.j
 import { taskMetricsRoutes } from "./routes/task-metrics.js";
 import { taskResolutionRoutes } from "./routes/task-resolution.js";
 import { taskBidRoutes } from "./routes/task-bids.js";
+import { taskReputationRoutes } from "./routes/task-reputation.js";
 import { taskPostRoutes } from "./routes/task-posts.js";
 import { workspaceFileRoutes } from "./routes/workspace-files.js";
 import { workspaceDirectoryRoutes } from "./routes/workspace-directory.js";
 import { closeAdapterSessions, handleAdapterFrame, type AdapterConnection } from "./extensions/adapter-session.js";
+import { voiceRoutes } from "./routes/voice.js";
+import { VoiceJoinBroker } from "./voice/join-broker.js";
 import { createSecret, hashSecret } from "./security.js";
 
 export const app = Fastify({
-  logger: true,
+  logger: {
+    serializers: {
+      req: (request) => ({ method: request.method, url: request.url?.split("?")[0] }),
+    },
+  },
   bodyLimit: 64 * 1024,
 });
 
-await app.register(cookie);
+await app.register(cookie, { secret: config.sessionSecret });
+const ssoProviders = loadOidcWorkspaces(process.env);
+const publicOrigin = new URL(config.githubCallbackUrl);
+if (ssoProviders.size && process.env.NODE_ENV === "production" &&
+    (!process.env.SESSION_SECRET || publicOrigin.protocol !== "https:")) {
+  throw new Error("Workspace SSO in production requires SESSION_SECRET and an HTTPS callback origin.");
+}
 await app.register(rateLimit, {
   max: config.httpRateLimit,
   timeWindow: "1 minute",
@@ -61,10 +78,12 @@ await app.register(rateLimit, {
 await app.register(websocket, {
   options: { maxPayload: 256 * 1024 },
 });
+await app.register(workspaceOidcRoutes, { providers: ssoProviders, publicOrigin });
 await app.register(channelRestrictionRoutes);
 await app.register(messageHistoryRoutes);
 await app.register(knowledgeOverviewRoutes);
 await app.register(knowledgeReviewRoutes);
+await app.register(knowledgeProposalRoutes);
 await app.register(knowledgeCommitRoutes);
 await app.register(extensionManifestRoutes);
 await app.register(creditRoutes);
@@ -73,6 +92,7 @@ await app.register(memoryRoutes);
 await app.register(workspaceDirectoryRoutes);
 await app.register(workspaceFileRoutes);
 await app.register(taskPostRoutes);
+await app.register(taskReputationRoutes);
 await app.register(taskBidRoutes);
 await app.register(taskResolutionRoutes);
 await app.register(taskMetricsRoutes);
@@ -81,6 +101,7 @@ await app.register(workspaceCollaborationRoutes);
 type HostConnection = AdapterConnection & {
   socket: WebSocket;
   supportsThreads: boolean;
+  supportsVoice: boolean;
 };
 
 type UserConnection = {
@@ -92,6 +113,19 @@ type UserConnection = {
 const frameProcessed = diagnosticsChannel("swarmroom.websocket.frame_processed");
 const hostConnections = new Set<HostConnection>();
 const userConnections = new Set<UserConnection>();
+const voiceBroker = new VoiceJoinBroker();
+await app.register(voiceRoutes, {
+  broker: voiceBroker,
+  findConnection: (hostId, tokenHash) => {
+    const host = [...hostConnections].find((candidate) => candidate.hostId === hostId &&
+      candidate.tokenHash === tokenHash && candidate.supportsVoice && candidate.socket.readyState === 1);
+    return host && {
+      connectionId: host.connectionId,
+      send: (frame) => host.socket.send(JSON.stringify(frame)),
+    };
+  },
+});
+
 const pendingHostStatusUpdates = new Set<Promise<unknown>>();
 const usageRequesterMembers = alias(members, "usage_requester_members");
 const usageHostMembers = alias(members, "usage_host_members");
@@ -253,21 +287,8 @@ app.get("/auth/github/callback", async (request, reply) => {
     return reply.code(500).send({ error: "Could not create user" });
   }
 
-  const secret = createSecret();
-  const expiresAt = new Date(Date.now() + 30 * 24 * 60 * 60 * 1000);
-  await db.insert(sessions).values({
-    userId: user.id,
-    secretHash: hashSecret(secret),
-    expiresAt,
-  });
+  await setSessionCookie(reply, user.id, 30 * 24 * 60 * 60);
   reply.clearCookie("oauth_state", { path: "/" });
-  reply.setCookie("session", secret, {
-    httpOnly: true,
-    secure: process.env.NODE_ENV === "production",
-    sameSite: "lax",
-    path: "/",
-    maxAge: 30 * 24 * 60 * 60,
-  });
   return reply.redirect("/");
 });
 
@@ -526,6 +547,7 @@ app.get("/ws", { websocket: true }, (socket: WebSocket, request) => {
 
   const close = () => {
     if (connection && "hostId" in connection) {
+      voiceBroker.close(connection.connectionId);
       const cleanup = closeAdapterSessions(connection.connectionId).catch((error: unknown) => {
         app.log.error({ error }, "Could not close adapter sessions");
       });
@@ -673,6 +695,7 @@ app.get("/ws", { websocket: true }, (socket: WebSocket, request) => {
         connection = {
           socket, hostId: host.id, tokenHash: host.tokenHash, connectionId: randomUUID(),
           supportsThreads: (frame.version ?? 1) >= threadedHostProtocolVersion,
+          supportsVoice: frame.voice === true,
         };
         hostConnections.add(connection);
         socket.send(JSON.stringify({ t: "host.registered", hostId: host.id }));
@@ -681,6 +704,13 @@ app.get("/ws", { websocket: true }, (socket: WebSocket, request) => {
 
       if (!connection) {
         socket.close(1008, "Connection not registered");
+        return;
+      }
+
+      if (frame.t === "voice.token.response") {
+        if ("hostId" in connection && connection.supportsVoice && hostConnections.has(connection)) {
+          voiceBroker.accept(connection.connectionId, frame);
+        }
         return;
       }
 

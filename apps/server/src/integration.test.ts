@@ -1,5 +1,6 @@
-import { workspaceSnapshotBranch } from "@swarmroom/protocol";
-import type { InjectOptions } from "fastify";
+import { workspaceSnapshotBranch, type VoiceTokenRequest } from "@swarmroom/protocol";
+import Fastify, { type InjectOptions } from "fastify";
+import cookiePlugin from "@fastify/cookie";
 import { randomBytes, randomUUID } from "node:crypto";
 import { channel as diagnosticsChannel } from "node:diagnostics_channel";
 import WebSocket, { type RawData } from "ws";
@@ -9,11 +10,14 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } 
 import { app, expireStaleHosts, flushHostStatusUpdates } from "./index.js";
 import { config } from "./config.js";
 import { db, pool } from "./db/index.js";
-import { agentHosts, agentUsage, agents, channels, hosts, members, messages, sessions, taskPosts, users } from "./db/schema.js";
+import { agentHosts, agentUsage, agents, channels, hosts, memberRoles, members, messages, oidcIdentities, roles, sessions, taskPosts, users } from "./db/schema.js";
 import { knowledgeEdges, knowledgeEdgeSources, knowledgeSources } from "./db/knowledge-schema.js";
 import { backfillKnowledgeGraph } from "./knowledge/backfill.js";
 import { rebuildKnowledgeGraph } from "./knowledge/rebuild.js";
 import { recordKnowledgeEvent, storeKnowledgeEvent } from "./knowledge/storage.js";
+import { openOidcProvider } from "./auth/oidc-client.js";
+import { workspaceOidcRoutes } from "./routes/oidc.js";
+import { createMockOidcProvider } from "./test-support/oidc-provider.js";
 import { permissions } from "./permissions.js";
 import { hashSecret } from "./security.js";
 
@@ -1336,6 +1340,402 @@ integration("Postgres-backed server routes", () => {
     const graph = await inject({ url: `/api/servers/${serverId}/knowledge`, headers });
     expect(graph.json<{ edges: { relation: string }[] }>().edges.map(({ relation }) => relation).sort())
       .toEqual(["in_repository", "in_server", "reported_commit"]);
+  });
+
+  it("keeps model task hypotheses private until a human approves them", async () => {
+    const headers = { cookie: `session=${sessionSecret}` };
+    const workspace = await inject({
+      method: "POST", url: "/api/servers", headers, payload: { name: "Inference workspace" },
+    });
+    const { id: serverId } = workspace.json<{ id: string }>();
+    async function makeTaskChannel(name: string) {
+      const created = await inject({
+        method: "POST", url: `/api/servers/${serverId}/channels`, headers, payload: { name, kind: "task" },
+      });
+      const { id: channelId } = created.json<{ id: string }>();
+      const task = await inject({
+        method: "POST", url: `/api/channels/${channelId}/tasks`, headers, payload: { title: "Release checklist" },
+      });
+      const [message] = await db.insert(messages).values({
+        channelId, authorKind: "user", authorId: userId, body: "The release checklist needs an update.",
+      }).returning();
+      return { channelId, taskId: task.json<{ id: string }>().id, messageId: message!.id };
+    }
+    const { channelId, taskId, messageId } = await makeTaskChannel("release");
+    const other = await makeTaskChannel("other");
+    const path = `/api/channels/${channelId}/knowledge`;
+    const inputUrl = `${path}/extraction-input?messageId=${messageId}`;
+    const [outsider] = await db.insert(users).values({ githubId: randomUUID(), handle: "inference-reader" }).returning();
+    const outsiderSecret = randomBytes(32).toString("base64url");
+    await db.insert(sessions).values({
+      userId: outsider!.id, secretHash: hashSecret(outsiderSecret), expiresAt: new Date(Date.now() + 60_000),
+    });
+    const role = await inject({
+      method: "POST", url: `/api/servers/${serverId}/roles`, headers,
+      payload: { name: "Inference reader", permissions: permissions.readMessages },
+    });
+    await inject({
+      method: "POST", url: `/api/servers/${serverId}/members`, headers,
+      payload: { roleId: role.json<{ id: string }>().id, userId: outsider!.id },
+    });
+    const reader = { cookie: `session=${outsiderSecret}` };
+    expect((await inject({ url: inputUrl, headers: reader })).statusCode).toBe(403);
+    expect((await inject({ url: `${path}/extraction-input?messageId=${other.messageId}`, headers })).statusCode).toBe(404);
+    const input = await inject({ url: inputUrl, headers });
+    expect(input.json()).toEqual({
+      serverId, channelId, messageId, excerpt: "The release checklist needs an update.",
+      tasks: [{ id: taskId, title: "Release checklist" }],
+    });
+    const proposal = { serverId, channelId, messageId, references: [{ taskId, confidence: 100 }] };
+    const importFile = (payload: object, importHeaders = headers) => inject({
+      method: "POST", url: `${path}/proposals`, headers: importHeaders, payload,
+    });
+    expect((await importFile(proposal, reader)).statusCode).toBe(403);
+    expect((await importFile({ ...proposal, references: [{ taskId: other.taskId, confidence: 100 }] })).statusCode).toBe(404);
+    expect((await importFile({ ...proposal, messageId: other.messageId })).statusCode).toBe(404);
+    const imported = await importFile(proposal);
+    expect(imported.statusCode, imported.body).toBe(201);
+    expect((await importFile(proposal)).json()).toEqual({ inserted: 0 });
+    expect((await importFile({ ...proposal, references: [{ taskId, confidence: 80 }] })).statusCode).toBe(409);
+    const graph = `/api/servers/${serverId}/knowledge`;
+    const overview = async () => (await inject({ url: graph, headers: reader })).json<{
+      sources: Array<{ type: string }>; edges: Array<{ relation: string }>;
+    }>();
+    const pendingView = await overview();
+    expect(pendingView.sources.map(({ type }) => type)).not.toContain("task.reference.proposed");
+    expect(pendingView.edges.map(({ relation }) => relation)).not.toContain("references_task");
+    const queue = await inject({ url: `${graph}/reviews`, headers });
+    expect(queue.statusCode, queue.body).toBe(200);
+    const [candidate] = queue.json<Array<{ id: string; method: string; confidence: number }>>();
+    expect(candidate).toMatchObject({ method: "inferred", confidence: 100 });
+    const approval = await inject({
+      method: "POST", url: `${graph}/reviews/${candidate!.id}`, headers, payload: { decision: "approved" },
+    });
+    expect(approval.statusCode, approval.body).toBe(201);
+    await rebuildKnowledgeGraph(serverId);
+    const approvedView = await overview();
+    expect(approvedView.edges.map(({ relation }) => relation)).toContain("references_task");
+    expect(approvedView.sources.map(({ type }) => type)).toContain("task.reference.proposed");
+    expect(JSON.stringify(approvedView)).not.toContain("Release checklist");
+  });
+
+  it("records independent task reviews and aggregates outcome evidence within its channel", async () => {
+    const headers = { cookie: `session=${sessionSecret}` };
+    const workspace = await inject({
+      method: "POST", url: "/api/servers", headers, payload: { name: "Reputation workspace" },
+    });
+    const { id: serverId } = workspace.json<{ id: string }>();
+    const channel = await inject({
+      method: "POST", url: `/api/servers/${serverId}/channels`, headers, payload: { name: "quality", kind: "task" },
+    });
+    const { id: channelId } = channel.json<{ id: string }>();
+    const [teammate] = await db.insert(users).values({ githubId: randomUUID(), handle: "reputation-agent-owner" }).returning();
+    const teammateSecret = randomBytes(32).toString("base64url");
+    await db.insert(sessions).values({
+      userId: teammate!.id, secretHash: hashSecret(teammateSecret), expiresAt: new Date(Date.now() + 60_000),
+    });
+    const teammateHeaders = { cookie: `session=${teammateSecret}` };
+    const role = await inject({
+      method: "POST", url: `/api/servers/${serverId}/roles`, headers,
+      payload: { name: "Collaborator", permissions: permissions.readMessages | permissions.sendMessages },
+    });
+    const { id: roleId } = role.json<{ id: string }>();
+    await inject({
+      method: "POST", url: `/api/servers/${serverId}/members`, headers,
+      payload: { userId: teammate!.id, roleId },
+    });
+    const [agent, ownAgent] = await db.insert(agents).values([
+      { serverId, ownerId: teammate!.id, name: "Implementer", role: "Engineering" },
+      { serverId, ownerId: userId, name: "Owned agent", role: "Engineering" },
+    ]).returning();
+    const now = new Date();
+    const task = {
+      channelId, createdBy: userId, title: "Completed task", intent: "completed task",
+      claimedByAgentId: agent!.id, claimedAt: now,
+      resolution: "done" as const, resolvedAt: now, resolvedBy: userId, result: "Done",
+    };
+    const [first, second, open, own] = await db.insert(taskPosts).values([
+      task, task, { channelId, createdBy: userId, title: "Open", intent: "open" },
+      { ...task, claimedByAgentId: ownAgent!.id },
+    ]).returning();
+
+    const reviewUrl = (id: string) => `/api/channels/${channelId}/tasks/${id}/reputation`;
+    const submit = (id: string, payload: object, reviewHeaders = headers) => inject({
+      method: "POST", url: reviewUrl(id), headers: reviewHeaders, payload,
+    });
+    expect((await submit(open!.id, { feedback: "helpful" })).statusCode).toBe(409);
+    expect((await submit(own!.id, { feedback: "helpful" })).statusCode).toBe(403);
+    expect((await submit(first!.id, { feedback: "helpful" }, teammateHeaders)).statusCode).toBe(403);
+    expect((await submit(first!.id, { mergedPullRequest: "https://github.com.evil.invalid/a/b/pull/8" })).statusCode).toBe(400);
+
+    const outcome = { feedback: "helpful", tests: "passed", mergedPullRequest: "https://github.com/Acme/Example/pull/8/" };
+    const review = await submit(first!.id, outcome);
+    expect(review.statusCode, review.body).toBe(201);
+    expect((await submit(first!.id, outcome)).statusCode).toBe(200);
+    expect((await submit(first!.id, { feedback: "needs_work" })).statusCode).toBe(409);
+    expect((await inject({ url: reviewUrl(first!.id), headers: teammateHeaders })).statusCode).toBe(403);
+    expect((await inject({ url: reviewUrl(first!.id), headers })).json()).toMatchObject({
+      canReview: true, review: { mergedPullRequest: "https://github.com/acme/example/pull/8" },
+    });
+    expect((await submit(second!.id, {
+      feedback: "needs_work", tests: "failed", mergedPullRequest: "https://github.com/acme/example/pull/8",
+    })).statusCode).toBe(201);
+    const statsUrl = `/api/channels/${channelId}/tasks/reputation`;
+    expect((await inject({ url: statsUrl, headers: teammateHeaders })).json()).toEqual([{
+      agentId: agent!.id, name: "Implementer", reviewedTasks: 2, helpful: 1, needsWork: 1,
+      testsPassed: 1, testsFailed: 1, mergedPullRequests: 1,
+    }]);
+    await inject({
+      method: "PUT", url: `/api/channels/${channelId}/role-restrictions/${roleId}`, headers,
+      payload: { denied: permissions.readMessages },
+    });
+    expect((await inject({ url: statsUrl, headers: teammateHeaders })).statusCode).toBe(403);
+  });
+
+  it("limits delegated task depth and keeps the parent boundary inside the task channel", async () => {
+    const headers = { cookie: `session=${sessionSecret}` };
+    const workspace = await inject({
+      method: "POST", url: "/api/servers", headers, payload: { name: "Delegation workspace" },
+    });
+    const { id: serverId } = workspace.json<{ id: string }>();
+    async function createChannel(name: string) {
+      const response = await inject({
+        method: "POST", url: `/api/servers/${serverId}/channels`, headers, payload: { name, kind: "task" },
+      });
+      return response.json<{ id: string }>().id;
+    }
+    const channelId = await createChannel("delegation");
+    const otherChannel = await createChannel("other delegation");
+    const path = `/api/channels/${channelId}/tasks`;
+    const post = (title: string, parentTaskId?: string, actor = headers, url = path) => inject({
+      method: "POST", url, headers: actor, payload: { title, parentTaskId },
+    });
+    const root = await post("Root assignment");
+    expect(root.statusCode).toBe(201);
+    const { id: rootId } = root.json<{ id: string }>();
+    expect(root.json()).toMatchObject({ parentTaskId: null, delegationDepth: 0 });
+    expect((await post("Other channel", rootId, headers, `/api/channels/${otherChannel}/tasks`)).statusCode).toBe(404);
+    let parent = rootId;
+    for (let depth = 1; depth <= 3; depth += 1) {
+      const child = await post(`Delegated step ${depth}`, parent);
+      expect(child.statusCode, child.body).toBe(201);
+      expect(child.json()).toMatchObject({ parentTaskId: parent, delegationDepth: depth });
+      parent = child.json<{ id: string }>().id;
+    }
+    expect((await post("Too deep", parent)).statusCode).toBe(409);
+    expect((await inject({
+      method: "POST", url: `${path}/${rootId}/resolve`, headers, payload: { resolution: "cancelled" },
+    })).statusCode).toBe(200);
+    expect((await post("Closed root", rootId)).statusCode).toBe(409);
+
+    const [peer] = await db.insert(users).values({ githubId: randomUUID(), handle: "delegate-peer" }).returning();
+    const peerSecret = randomBytes(32).toString("base64url");
+    await db.insert(sessions).values({
+      userId: peer!.id, secretHash: hashSecret(peerSecret), expiresAt: new Date(Date.now() + 60_000),
+    });
+    const peerHeaders = { cookie: `session=${peerSecret}` };
+    const role = await inject({
+      method: "POST", url: `/api/servers/${serverId}/roles`, headers,
+      payload: { name: "Delegation participant", permissions: permissions.readMessages | permissions.sendMessages },
+    });
+    await inject({
+      method: "POST", url: `/api/servers/${serverId}/members`, headers,
+      payload: { userId: peer!.id, roleId: role.json<{ id: string }>().id },
+    });
+    const { id: peerParent } = (await post("Parent to be claimed")).json<{ id: string }>();
+    expect((await post("Unrelated pending delegation", peerParent, peerHeaders)).statusCode).toBe(403);
+    const [agent] = await db.insert(agents).values({
+      serverId, ownerId: peer!.id, name: "Delegation agent", role: "Implementer",
+    }).returning();
+    await db.update(taskPosts).set({ claimedByAgentId: agent!.id, claimedAt: new Date() }).where(eq(taskPosts.id, peerParent));
+    const delegated = await post("Owner delegation", peerParent, peerHeaders);
+    expect(delegated.statusCode, delegated.body).toBe(201);
+    expect(delegated.json()).toMatchObject({ parentTaskId: peerParent, delegationDepth: 1, createdBy: peer!.id });
+  });
+
+  it("restricts LiveKit joins to the selected host and derives listen-only grants from channel access", async () => {
+    const headers = { cookie: `session=${sessionSecret}` };
+    const workspace = await inject({
+      method: "POST", url: "/api/servers", headers, payload: { name: "Voice workspace" },
+    });
+    const { id: serverId } = workspace.json<{ id: string }>();
+    const channel = await inject({
+      method: "POST", url: `/api/servers/${serverId}/channels`, headers, payload: { name: "voice", kind: "voice" },
+    });
+    const { id: channelId } = channel.json<{ id: string }>();
+    const settings = `/api/servers/${serverId}/voice`;
+    const joinPath = `/api/channels/${channelId}/voice/join`;
+    const join = (actor = headers) => inject({ method: "POST", url: joinPath, headers: actor });
+    expect((await join()).statusCode).toBe(503);
+    const [listener] = await db.insert(users).values({ githubId: randomUUID(), handle: "voice-listener" }).returning();
+    const listenerSecret = randomBytes(32).toString("base64url");
+    await db.insert(sessions).values({
+      userId: listener!.id, secretHash: hashSecret(listenerSecret), expiresAt: new Date(Date.now() + 60_000),
+    });
+    const reader = { cookie: `session=${listenerSecret}` };
+    expect((await join(reader)).statusCode).toBe(403);
+    const role = await inject({
+      method: "POST", url: `/api/servers/${serverId}/roles`, headers,
+      payload: { name: "Voice listener", permissions: permissions.readMessages },
+    });
+    const { id: roleId } = role.json<{ id: string }>();
+    await inject({
+      method: "POST", url: `/api/servers/${serverId}/members`, headers,
+      payload: { userId: listener!.id, roleId },
+    });
+    const hostSecret = randomBytes(32).toString("base64url");
+    const otherSecret = randomBytes(32).toString("base64url");
+    const [host, other] = await db.insert(hosts).values([
+      { ownerId: userId, machineLabel: "Voice signer", tokenHash: hashSecret(hostSecret) },
+      { ownerId: listener!.id, machineLabel: "Other signer", tokenHash: hashSecret(otherSecret) },
+    ]).returning();
+    const selectHost = (hostId: string, actor = headers) => inject({
+      method: "PUT", url: settings, headers: actor, payload: { hostId },
+    });
+    expect((await selectHost(other!.id)).statusCode).toBe(404);
+    expect((await selectHost(host!.id, reader)).statusCode).toBe(403);
+    expect((await selectHost(host!.id)).statusCode).toBe(200);
+
+    const socket = await app.injectWS("/ws");
+    const unrelated = await app.injectWS("/ws");
+    try {
+      for (const [client, token] of [[socket, hostSecret], [unrelated, otherSecret]] as const) {
+        const registered = nextWebSocketFrame(client, "voice host registration", (frame) =>
+          typeof frame === "object" && frame !== null && "t" in frame && frame.t === "host.registered");
+        client.send(JSON.stringify({ t: "host", token, machine: "test voice host", agents: ["Agent"], voice: true }));
+        await registered;
+      }
+      const pending = nextWebSocketFrame(socket, "voice token request", (frame) =>
+        typeof frame === "object" && frame !== null && "t" in frame && frame.t === "voice.token.request");
+      const joined = join(reader);
+      const frame = await pending as VoiceTokenRequest;
+      expect(frame).toMatchObject({ serverId, channelId, userId: listener!.id, canPublish: false });
+      unrelated.send(JSON.stringify({
+        t: "voice.token.response", requestId: frame.requestId, grant: { url: "wss://other.example.test", token: "one.two.three" },
+      }));
+      socket.send(JSON.stringify({
+        t: "voice.token.response", requestId: frame.requestId, grant: { url: "wss://voice.example.test", token: "four.five.six" },
+      }));
+      const result = await joined;
+      expect(result.statusCode, result.body).toBe(200);
+      expect(result.headers["cache-control"]).toBe("no-store");
+      expect(result.json()).toEqual({ url: "wss://voice.example.test", token: "four.five.six", canPublish: false });
+
+      const ownerPending = nextWebSocketFrame(socket, "owner voice request", (frame) =>
+        typeof frame === "object" && frame !== null && "t" in frame && frame.t === "voice.token.request");
+      const interrupted = join();
+      expect(await ownerPending).toMatchObject({ userId, canPublish: true });
+      socket.close();
+      expect((await interrupted).statusCode).toBe(503);
+      await inject({
+        method: "PUT", url: `/api/channels/${channelId}/role-restrictions/${roleId}`, headers,
+        payload: { denied: permissions.readMessages },
+      });
+      expect((await join(reader)).statusCode).toBe(403);
+    } finally {
+      socket.terminate();
+      unrelated.terminate();
+    }
+  }, 15_000);
+
+  it("signs in workspace members with verified OIDC identity, PKCE, and an independent account", async () => {
+    const headers = { cookie: `session=${sessionSecret}` };
+    const workspace = await inject({
+      method: "POST", url: "/api/servers", headers, payload: { name: "Enterprise workspace" },
+    });
+    const { id: serverId } = workspace.json<{ id: string }>();
+    const other = await inject({
+      method: "POST", url: "/api/servers", headers, payload: { name: "Other enterprise workspace" },
+    });
+    const otherId = other.json<{ id: string }>().id;
+    const publicOrigin = new URL("http://localhost:3000");
+    const provider = createMockOidcProvider();
+    const idp = Fastify();
+    await idp.register(cookiePlugin, { secret: config.sessionSecret });
+    await idp.register(workspaceOidcRoutes, {
+      providers: new Map([[serverId, {
+        issuer: provider.issuer, clientId: provider.clientId, requiredGroup: "engineering", signingAlgorithm: "RS256" as const,
+      }]]),
+      publicOrigin, openProvider: (definition) => openOidcProvider(definition, provider.fetch),
+    });
+    const begin = async () => {
+      const response = await idp.inject({ url: `/auth/sso/${serverId}` });
+      expect(response.statusCode, response.body).toBe(302);
+      const authorization = new URL(String(response.headers.location));
+      expect(authorization.origin).toBe(new URL(provider.issuer).origin);
+      expect(authorization.searchParams.get("code_challenge_method")).toBe("S256");
+      expect(authorization.searchParams.get("nonce")).toBeTruthy();
+      const redirect = new URL(String(authorization.searchParams.get("redirect_uri")));
+      expect(redirect.pathname).toBe(`/auth/sso/${serverId}/callback`);
+      const cookie = response.cookies.find(({ name }) => name === "sso_pending")!.value;
+      return { authorization, redirect, cookie };
+    };
+    const finish = async (group = "engineering", invalidSignature = false, claims: Parameters<typeof provider.authorize>[3] = {}) => {
+      const attempt = await begin();
+      const code = provider.authorize(attempt.authorization, group, invalidSignature, claims);
+      attempt.redirect.searchParams.set("code", code);
+      attempt.redirect.searchParams.set("state", attempt.authorization.searchParams.get("state")!);
+      const request = { url: `${attempt.redirect.pathname}${attempt.redirect.search}`, headers: { cookie: `sso_pending=${attempt.cookie}` } };
+      return { response: await idp.inject(request), request };
+    };
+
+    try {
+      expect((await idp.inject({ url: `/auth/sso/${otherId}` })).statusCode).toBe(404);
+      const tampered = await begin();
+      const originalState = tampered.authorization.searchParams.get("state")!;
+      const invalid = await idp.inject({
+        url: `${tampered.redirect.pathname}?code=unused&state=${originalState}`,
+        headers: { cookie: `sso_pending=${tampered.cookie}tampered` },
+      });
+      expect(invalid.statusCode).toBe(400);
+      expect(provider.requests()).toBe(0);
+      const failedPath = `/?sso=${serverId}&ssoError=1`;
+      const pendingCookie = { cookie: `sso_pending=${tampered.cookie}` };
+      const callbackQuery = `?code=unused&state=${originalState}`;
+      const wrongState = await idp.inject({ url: tampered.redirect.pathname + "?code=unused&state=" + randomUUID(), headers: pendingCookie });
+      expect(wrongState.headers.location).toBe(failedPath);
+      const crossWorkspace = await idp.inject({ url: `/auth/sso/${otherId}/callback${callbackQuery}`, headers: pendingCookie });
+      expect(crossWorkspace.statusCode).toBe(400);
+      const clock = vi.spyOn(Date, "now").mockReturnValue(Date.now() + 11 * 60_000);
+      try {
+        const expired = await idp.inject({ url: tampered.redirect.pathname + callbackQuery, headers: pendingCookie });
+        expect(expired.statusCode).toBe(400);
+      } finally {
+        clock.mockRestore();
+      }
+      expect(provider.requests()).toBe(0);
+      for (const claims of [{ nonce: randomUUID() }, { iss: "https://other.example.test" },
+        { aud: "another-client" }, { exp: Math.floor(Date.now() / 1000) - 600 }]) {
+        const { response } = await finish("engineering", false, claims);
+        expect(response.headers.location).toBe(failedPath);
+        expect(response.cookies.some(({ name }) => name === "session")).toBe(false);
+      }
+      expect((await finish("other-group")).response.headers.location).toBe(failedPath);
+      expect((await finish("engineering", true)).response.headers.location).toBe(failedPath);
+      expect(await db.select().from(oidcIdentities).where(eq(oidcIdentities.issuer, provider.issuer))).toHaveLength(0);
+
+      const signedIn = await finish();
+      expect(signedIn.response.headers.location).toBe(`/?workspace=${serverId}`);
+      const session = signedIn.response.cookies.find(({ name }) => name === "session");
+      expect(session?.maxAge).toBe(8 * 60 * 60);
+      const profile = await inject({ url: "/api/me", headers: { cookie: `session=${session!.value}` } });
+      expect(profile.statusCode).toBe(200);
+      const { id } = profile.json<{ id: string }>();
+      expect(profile.json()).toMatchObject({ handle: "Enterprise teammate" });
+      expect(id).not.toBe(userId);
+      const [identity] = await db.select().from(oidcIdentities).where(eq(oidcIdentities.issuer, provider.issuer));
+      expect(identity).toMatchObject({ issuer: provider.issuer, subject: "enterprise-user", userId: id });
+      const memberships = await db.select({ serverId: members.serverId }).from(members).where(eq(members.userId, id));
+      expect(memberships).toEqual([{ serverId }]);
+      const assigned = await db.select({ name: roles.name }).from(memberRoles).innerJoin(roles, eq(roles.id, memberRoles.roleId))
+        .where(eq(memberRoles.userId, id));
+      expect(assigned).toEqual([{ name: "Member" }]);
+      expect((await idp.inject(signedIn.request)).headers.location).toBe(failedPath);
+      expect((await finish()).response.headers.location).toBe(`/?workspace=${serverId}`);
+      expect(await db.select().from(oidcIdentities).where(eq(oidcIdentities.issuer, provider.issuer))).toHaveLength(1);
+    } finally {
+      await idp.close();
+    }
   });
 
   it("registers immutable manifests and limits approval to the host owner's declared capabilities", async () => {

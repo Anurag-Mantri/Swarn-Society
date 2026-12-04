@@ -1,3 +1,6 @@
+import { voiceJoinSchema, voiceSettingsSchema, voiceHostSelectionSchema } from '@swarmroom/protocol';
+import { agentReputationSchema, taskReputationStateSchema, taskReputationReviewSchema, type TaskReputationInput } from '@swarmroom/protocol';
+import { knowledgeExtractionInputSchema, knowledgeProposalImportResultSchema, type KnowledgeProposalFile } from '@swarmroom/protocol';
 import { githubCommitImportResultSchema, type GitHubCommitReceipt } from '@swarmroom/protocol';
 import { knowledgeReviewCandidateSchema, savedKnowledgeReviewSchema, type KnowledgeReview } from '@swarmroom/protocol';
 import { memoryNoteSchema, memoryAgentSchema, type MemoryScope } from '@swarmroom/protocol';
@@ -61,8 +64,8 @@ export const api = {
   snapshot: (workspaceId: string) => request(workspaceSnapshotSchema, `/api/servers/${encodeURIComponent(workspaceId)}/files/snapshot`),
   tasks: (channelId: string) => request(taskPostSchema.array(), `/api/channels/${encodeURIComponent(channelId)}/tasks`),
   taskClaimants: (channelId: string) => request(taskClaimantSchema.array(), `/api/channels/${encodeURIComponent(channelId)}/tasks/claimants`),
-  createTask: (channelId: string, title: string, description: string, intent?: string) =>
-    post(taskPostSchema, `/api/channels/${encodeURIComponent(channelId)}/tasks`, { title, description, intent }),
+  createTask: (channelId: string, title: string, description: string, intent?: string, parentTaskId?: string) =>
+    post(taskPostSchema, `/api/channels/${encodeURIComponent(channelId)}/tasks`, { title, description, intent, parentTaskId }),
   claimTask: (channelId: string, taskId: string, agentId: string) =>
     post(taskPostSchema, `/api/channels/${encodeURIComponent(channelId)}/tasks/${encodeURIComponent(taskId)}/claim`, { agentId }),
   taskBids: (channelId: string, taskId: string) =>
@@ -75,10 +78,24 @@ export const api = {
     post(taskPostSchema, `/api/channels/${encodeURIComponent(channelId)}/tasks/${encodeURIComponent(taskId)}/resolve`, { resolution, result }),
   taskMetrics: (channelId: string, days: string) => request(taskCoordinationMetricsSchema,
     `/api/channels/${encodeURIComponent(channelId)}/tasks/metrics?days=${encodeURIComponent(days)}`),
+  agentReputation: (channelId: string) =>
+    request(agentReputationSchema.array(), `/api/channels/${encodeURIComponent(channelId)}/tasks/reputation`),
+  taskReputation: (channelId: string, taskId: string) =>
+    request(taskReputationStateSchema,
+      `/api/channels/${encodeURIComponent(channelId)}/tasks/${encodeURIComponent(taskId)}/reputation`
+    ),
+  reviewTask: (channelId: string, taskId: string, review: TaskReputationInput) =>
+    post(taskReputationReviewSchema, `/api/channels/${encodeURIComponent(channelId)}/tasks/${encodeURIComponent(taskId)}/reputation`, review),
   knowledge: (serverId: string, channelId?: string) => request(knowledgeOverviewSchema,
     `/api/servers/${encodeURIComponent(serverId)}/knowledge${channelId ? `?channelId=${encodeURIComponent(channelId)}` : ""}`),
   importCommitReceipt: (serverId: string, receipt: GitHubCommitReceipt) =>
     post(githubCommitImportResultSchema, `/api/servers/${encodeURIComponent(serverId)}/knowledge/commit-receipts`, receipt),
+  extractionInputPath: (channelId: string, messageId: string) =>
+    `/api/channels/${encodeURIComponent(channelId)}/knowledge/extraction-input?messageId=${encodeURIComponent(messageId)}`,
+  extractionInput: (channelId: string, messageId: string) =>
+    request(knowledgeExtractionInputSchema, api.extractionInputPath(channelId, messageId)),
+  importKnowledgeProposal: (proposal: KnowledgeProposalFile) =>
+    post(knowledgeProposalImportResultSchema, `/api/channels/${encodeURIComponent(proposal.channelId)}/knowledge/proposals`, proposal),
   knowledgeReviews: (serverId: string) =>
     request(knowledgeReviewCandidateSchema.array(), `/api/servers/${encodeURIComponent(serverId)}/knowledge/reviews`),
   decideKnowledgeReview: (serverId: string, edgeId: string, review: KnowledgeReview) =>
@@ -91,5 +108,12 @@ export const api = {
   memoryAgents: (id: string) => request(memoryAgentSchema.array(), `/api/servers/${encodeURIComponent(id)}/memory/agents`),
   saveMemory: (id: string, scope: MemoryScope, body: string, targetId?: string) =>
     post(memoryNoteSchema, `/api/servers/${encodeURIComponent(id)}/memory`, { scope, body, targetId }),
+  joinVoice: (channelId: string, signal: AbortSignal) =>
+    request(voiceJoinSchema, `/api/channels/${encodeURIComponent(channelId)}/voice/join`, { method: 'POST', signal }),
+  voiceSettings: (serverId: string) => request(voiceSettingsSchema, `/api/servers/${encodeURIComponent(serverId)}/voice`),
+  setVoiceHost: (serverId: string, hostId: string | null) =>
+    request(voiceHostSelectionSchema, `/api/servers/${encodeURIComponent(serverId)}/voice`, {
+      method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ hostId }),
+    }),
   signOut: () => post(z.object({ ok: z.boolean() }), '/auth/logout')
 };

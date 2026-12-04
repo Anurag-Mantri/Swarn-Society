@@ -1,15 +1,24 @@
 import { boolean, check, customType, date, foreignKey, index, integer, jsonb, pgTable, primaryKey, text, timestamp, unique, uniqueIndex, uuid } from "drizzle-orm/pg-core";
 import { sql } from "drizzle-orm";
-import type { ChannelKind, ExtensionCapability, ExtensionManifest, TaskResolution } from "@swarmroom/protocol";
+import { maximumTaskDelegationDepth, type ChannelKind, type ExtensionCapability, type ExtensionManifest, type TaskResolution } from "@swarmroom/protocol";
 import { channelPermissions } from "../permissions.js";
 
 export const users = pgTable("users", {
   id: uuid("id").primaryKey().defaultRandom(),
-  githubId: text("github_id").notNull().unique(),
+  githubId: text("github_id").unique(),
   handle: text("handle").notNull(),
   avatarUrl: text("avatar_url"),
   createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
 });
+
+export const oidcIdentities = pgTable("oidc_identities", {
+  issuer: text("issuer").notNull(),
+  subject: text("subject").notNull(),
+  userId: uuid("user_id").notNull().references(() => users.id, { onDelete: "cascade" }),
+}, (table) => [
+  primaryKey({ columns: [table.issuer, table.subject] }),
+  index("oidc_identities_user_idx").on(table.userId),
+]);
 
 export const sessions = pgTable("sessions", {
   id: uuid("id").primaryKey().defaultRandom(),
@@ -112,6 +121,11 @@ export const hosts = pgTable("hosts", {
   createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
 });
 
+export const voiceHosts = pgTable("voice_hosts", {
+  serverId: uuid("server_id").primaryKey().references(() => servers.id, { onDelete: "cascade" }),
+  hostId: uuid("host_id").notNull().references(() => hosts.id, { onDelete: "cascade" }),
+});
+
 export const extensionManifests = pgTable("extension_manifests", {
   id: uuid("id").primaryKey().defaultRandom(),
   serverId: uuid("server_id").notNull().references(() => servers.id, { onDelete: "cascade" }),
@@ -190,6 +204,8 @@ export const agents = pgTable("agents", {
 export const taskPosts = pgTable("task_posts", {
   id: uuid("id").primaryKey().defaultRandom(),
   channelId: uuid("channel_id").notNull().references(() => channels.id, { onDelete: "cascade" }),
+  parentTaskId: uuid("parent_task_id"),
+  delegationDepth: integer("delegation_depth").notNull().default(0),
   createdBy: uuid("created_by").notNull().references(() => users.id),
   title: text("title").notNull(),
   description: text("description").notNull().default(""),
@@ -202,6 +218,15 @@ export const taskPosts = pgTable("task_posts", {
   resolvedBy: uuid("resolved_by").references(() => users.id),
   result: text("result"),
 }, (table) => [
+  unique("task_posts_channel_id_unique").on(table.channelId, table.id),
+  foreignKey({
+    name: "task_posts_parent_channel_fk", columns: [table.channelId, table.parentTaskId],
+    foreignColumns: [table.channelId, table.id],
+  }).onDelete("cascade"),
+  index("task_posts_parent_idx").on(table.channelId, table.parentTaskId),
+  check("task_posts_delegation_depth_valid", sql`${table.delegationDepth} between 0 and ${sql.raw(String(maximumTaskDelegationDepth))}`),
+  check("task_posts_parent_required", sql`(${table.parentTaskId} is null) = (${table.delegationDepth} = 0)`),
+  check("task_posts_parent_not_self", sql`${table.parentTaskId} <> ${table.id}`),
   index("task_posts_channel_created_idx").on(table.channelId, table.createdAt),
   index("task_posts_active_agent_idx").on(table.claimedByAgentId)
     .where(sql`${table.resolution} is null and ${table.claimedByAgentId} is not null`),
@@ -211,6 +236,19 @@ export const taskPosts = pgTable("task_posts", {
   check("task_posts_resolution_valid", sql`${table.resolution} in ('done', 'cancelled')`),
   check("task_posts_resolution_fields_match", sql`num_nonnulls(${table.resolution}, ${table.resolvedAt}, ${table.resolvedBy}, ${table.result}) in (0, 4)`),
   check("task_posts_completion_has_claim", sql`${table.resolution} != 'done' or ${table.claimedByAgentId} is not null`),
+]);
+
+export const taskReputationReviews = pgTable("task_reputation_reviews", {
+  taskId: uuid("task_id").primaryKey().references(() => taskPosts.id, { onDelete: "cascade" }),
+  reviewerId: uuid("reviewer_id").notNull().references(() => users.id, { onDelete: "cascade" }),
+  feedback: text("feedback").$type<"helpful" | "needs_work">(),
+  tests: text("tests").$type<"passed" | "failed">(),
+  mergedPullRequest: text("merged_pull_request"),
+  reviewedAt: timestamp("reviewed_at", { withTimezone: true }).notNull().defaultNow(),
+}, (table) => [
+  check("task_reputation_feedback_valid", sql`${table.feedback} in ('helpful', 'needs_work')`),
+  check("task_reputation_tests_valid", sql`${table.tests} in ('passed', 'failed')`),
+  check("task_reputation_has_evidence", sql`num_nonnulls(${table.feedback}, ${table.tests}, ${table.mergedPullRequest}) >= 1`),
 ]);
 
 export const taskCoordinationDaily = pgTable("task_coordination_daily", {

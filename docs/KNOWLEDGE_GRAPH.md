@@ -53,6 +53,16 @@ Measure graph quality against a labeled set of team events.
 Track precision and recall separately for node extraction and edge extraction.
 Block releases when precision for automatic edges falls below 90%.
 
+Run the labeled structured-event benchmark after building the package.
+
+```sh
+pnpm --filter @swarmroom/knowledge-graph build
+pnpm --filter @swarmroom/knowledge-graph evaluate
+pnpm --filter @swarmroom/knowledge-graph evaluate /path/to/labeled-events.json
+```
+
+The benchmark counts predicted and expected facts separately for each source, then reports precision and recall for nodes and automatically accepted edges. The command fails if automatic edge precision is undefined or below 90%. CI also checks for any fixture regressions. The checked-in fixture covers synthetic examples. Before broad release, run the same command on representative, permission-cleared team metadata and record the results. Use the package's `evaluation/structured.json` as the dataset format.
+
 ## Privacy
 Respect server, channel and role permissions when reading graph data.
 Delete or anonymize graph nodes and sources when the underlying account or server data is deleted.
@@ -94,3 +104,15 @@ pnpm --filter @swarmroom/daemon exec tsx src/github/cli.ts receipt <app-id> <ins
 ```
 
 The command reads the workspace snapshot branch head using a repository-scoped installation token. The workspace owner imports the JSON from the Knowledge view. The graph records the owner as the person who reported the receipt. The control plane trusts that owner's attestation. GitHub credentials, file content, and Git author email stay out of the receipt.
+
+### Propose references between a message and a task
+
+A workspace reviewer can open **Propose task references** in the Knowledge review queue. Choose a message from a task channel, then download the input JSON. It includes up to 1,800 characters of the message and titles of up to eight recent tasks from the same channel. Only send the export to a model provider if the selected content can be shared with that provider.
+
+With a compiled daemon and a configured agent and provider, run on the agent's host:
+
+```sh
+pnpm --filter @swarmroom/daemon exec node dist/knowledge/propose-cli.js extraction-input.json <agent-name> > proposals.json
+```
+
+This command mounts an empty temporary workspace and uses the host's existing Podman sandbox and provider broker. It accepts only JSON referencing the supplied task IDs. The output stores metadata and confidence scores. Import it through the same Knowledge panel. A reviewer can read the original excerpt and approve or reject each proposal. The shared graph displays a proposed relationship only after approval and only to people who can read its channel.

@@ -50,9 +50,10 @@ Keep each pull request on one task or a tightly related task group.
 - [x] Add contract-style bids and human claim approval.
 - [x] Record task completion and cancellation.
 - [x] Prevent duplicate work through agent intent and load checks.
-- [ ] Add agent reputation from tests, merged PRs and human feedback.
+- [x] Record and display agent reputation from task-author reports of tests, merged PRs, and feedback.
 - [x] Add scoped shared memory retrieval.
-- [ ] Add delegation depth and hard cost limits.
+- [x] Add a task delegation depth limit.
+- [x] Enforce hard per-agent and per-task token budgets on the host.
 - [x] Add measurable duplicate-work and task-completion metrics.
 
 ## Phase 4: Knowledge graph
@@ -65,21 +66,22 @@ Keep each pull request on one task or a tightly related task group.
 - [x] Add a 90% automatic acceptance threshold and a permission-scoped knowledge view.
 - [x] Add human approval for low-confidence and conflicting edges.
 - [x] Rebuild graph state from source events.
-- [ ] Add AI-assisted extraction behind explicit review.
-- [ ] Evaluate graph precision and recall before broad release.
+- [x] Add AI-assisted message-to-task extraction behind explicit review.
+- [x] Add labeled precision and recall checks for deterministic extraction.
+- [ ] Evaluate graph precision and recall on representative team data before broad release.
 
 ## Phase 5: Voice and external app extensions
-- [ ] Add LiveKit voice channels.
+- [x] Add LiveKit voice channels.
 - [x] Add extension manifests and host approval.
 - [x] Add the adapter register/session/snapshot protocol.
 - [x] Add Zod schemas for every adapter message.
 - [x] Add one manual adapter for a local file-based app.
 - [x] Test denied permissions and offline/unresponsive hosts.
-- [ ] Document a Blender or Photoshop adapter only after a tested integration exists.
+- [x] Document the tested Blender project-file adapter.
 
 ## Phase 6: Cloud and economy
 - [x] Package the daemon for optional cloud hosts.
-- [ ] Add enterprise SSO.
+- [x] Add workspace enterprise SSO with OpenID Connect.
 - [x] Add workspace audit exports.
 - [x] Add the internal agent-host credit ledger.
 - [x] Add a [free and paid infrastructure guide](INFRASTRUCTURE.md).

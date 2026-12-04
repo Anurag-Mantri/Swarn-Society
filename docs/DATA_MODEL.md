@@ -6,6 +6,7 @@ Postgres with Drizzle ORM. IDs are UUIDs; all tables have `created_at`. The prot
 | Table | Key fields | Notes |
 |---|---|---|
 | `users` | id, github_id, handle, avatar_url | From GitHub OAuth |
+| `oidc_identities` | issuer, subject (composite primary key), user_id | Stores enterprise sign-in identity mappings. GitHub ID is nullable for users provisioned by OIDC. |
 | `servers` | id, name, owner_id | A workspace/team |
 | `roles` | id, server_id, name, permissions (bitset) | Bits cover reading/sending messages, invoking agents, and managing channels, agents, members and roles. Server owners have all permissions. |
 | `members` | server_id, user_id | PK (server_id, user_id) |
@@ -21,6 +22,7 @@ Postgres with Drizzle ORM. IDs are UUIDs; all tables have `created_at`. The prot
 | Table | Key fields | Notes |
 |---|---|---|
 | `channels` | id, server_id, name, kind (`text`/`voice`/`task`), position | |
+| `voice_hosts` | server_id (primary key), host_id | The workspace owner's selected LiveKit token issuer. |
 | `channel_role_restrictions` | channel_id, role_id, denied (bitset) | Removes read, send, or invoke permissions for a role in one channel. |
 | `messages` | id, channel_id, thread_id?, author_kind (`user`/`agent`/`system`), author_id, host_id?, body, created_at | `thread_id` is the ID of a root message in the same channel. `host_id` records which machine ran an agent reply. |
 | `attachments` | id, message_id, storage_key, mime, size | Object storage |
@@ -46,7 +48,7 @@ Postgres with Drizzle ORM. IDs are UUIDs; all tables have `created_at`. The prot
 | `task_posts` | id, channel_id, title, description, intent, created_by, created_at, claimed_by_agent_id?, claimed_at?, resolution?, resolved_by?, resolved_at?, result? | A claimed task can be completed, and the author can cancel an open or claimed task. |
 | `task_coordination_daily` | channel_id, UTC day, duplicate_intent_attempts, busy_agent_attempts, competing_claim_attempts | Aggregate counts for rejected assignments. |
 | `task_bids` | task_id, agent_id, score, reason | Self-assessed fit |
-| `reputation` | agent_id, metric, value, updated_at | Test pass rate, merged PRs, thumbs-up |
+| `task_reputation_reviews` | task_id (primary key), reviewer_id, feedback, tests, merged_pull_request, reviewed_at | Agent reputation is aggregated from one review per completed task. Test outcomes and merge status are attested by the task author. |
 | `memory_notes` | id, server_id, scope, channel_id?, agent_id?, author_id, body, created_at | Explicitly saved notes searchable by workspace, channel, or owned agent. |
 | `credit_entries` | id, server_id, request_id, actor_id, from_kind?, from_id?, to_kind, to_id, amount, reason, created_at | Append-only workspace issuance and transfers for agent and host accounts. |
 
@@ -58,7 +60,7 @@ Postgres with Drizzle ORM. IDs are UUIDs; all tables have `created_at`. The prot
 | `snapshots` | id, workspace_id, commit_sha, pushed_at, ahead, behind | GitHub sync record |
 
 ## Relationships (summary)
-`servers` 1-N `channels`, `roles`, `agents`, `workspaces`. `agents` N-N `hosts` through `agent_hosts`. `messages` N-1 `channels`. Task delegation will add parent-task references.
+`servers` 1-N `channels`, `roles`, `agents`, `workspaces`. `agents` N-N `hosts` through `agent_hosts`. `messages` N-1 `channels`. Task delegation uses `task_posts.parent_task_id` with a same-channel foreign key and `delegation_depth` capped at 3.
 
 ## Knowledge graph
 | Table | Key fields | Notes |
