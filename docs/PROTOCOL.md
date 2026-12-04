@@ -6,7 +6,7 @@ Connection roles are decided by the first message: `hello` makes a **user** conn
 
 ## Control-plane health probes
 
-`GET /live` returns HTTP 200 with `{ok: true}` after Fastify starts serving requests. `GET /health` also checks the current PostgreSQL connection. It returns HTTP 200 with `{ok: true}` on success or HTTP 503 with `{ok: false}` if the query fails or takes more than two seconds. Neither route requires a session.
+`GET /live` returns HTTP 200 with `{ok: true}` after Fastify starts serving requests. `GET /health` checks PostgreSQL using a dedicated pool with at most one connection. It returns HTTP 200 with `{ok: true}` on success or HTTP 503 with `{ok: false}` on failure. Connection acquisition and query execution each have a one-second deadline. Both probes are exempt from the application rate limit and require no session. Concurrent readiness probes share one check. A timed-out database connection is discarded so a later probe can reconnect.
 
 ## Workspace access settings
 
@@ -146,7 +146,7 @@ A daemon advertises opted-in names in the optional `bidAgents` registration fiel
 
 `GET /api/channels/:channelId/tasks/:taskId/runs` returns the latest ten attempts to readers of the task channel. `POST` accepts a caller-generated `{requestId}`. It starts one attempt for an open, assigned task and returns the record. Reusing the same request ID returns the existing attempt. A task can have one active attempt at a time.
 
-The author or assigned agent owner needs channel send and invoke permissions to start a run. The host must be authorized, registered for the agent, and opted into task-board runs. The host registration advertises `taskRuns: true`. The server sends `task.run.request` with `requestId, runId, channelId, requesterId, agent, title, description`. The host returns `task.run.response` with the same request ID and a result of `{status: "succeeded", output}` or `{status: "failed", reason}`.
+The author or assigned agent owner needs channel send and invoke permissions to start a run. The host must be authorized, registered for the agent, and opted into task-board runs. The host registration advertises `taskRuns: true`. The server sends `task.run.request` with `requestId, runId, channelId, requesterId, agent, title, description`. Before sending task content the server rechecks the current assignment, registration and channel permissions. The host bounds successful output to 8,000 UTF-16 code units and the complete serialized JSON response to 16 KiB of UTF-8, truncating at a Unicode code point boundary. The host returns `task.run.response` with the same request ID and a result of `{status: "succeeded", output}` or `{status: "failed", reason}`.
 
 `POST /api/channels/:channelId/tasks/:taskId/runs/:runId/cancel` stops an active attempt for the author or assigned agent owner with channel send permission. The server persists the cancellation and sends `task.run.cancel` with `runId` to the host. The daemon aborts the sandbox and the server ignores late outcomes. Stop an active attempt before closing its task. A successful run leaves the task open for a human to review and complete.
 
