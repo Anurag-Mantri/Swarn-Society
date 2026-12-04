@@ -188,3 +188,5 @@ export { workspaceAccountIdSchema, workspacePermissions, workspaceAccessSchema, 
 export type { WorkspaceAccess, WorkspaceMember, WorkspaceRole, ChannelRestriction } from "./workspace-access.js";
 export * from "./agent-directory.js";
 export * from "./task-runs.js";
+
+export const maximumInboundFrameBytes = 16 * 1024;
