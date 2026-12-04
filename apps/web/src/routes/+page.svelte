@@ -2,6 +2,7 @@
   import { onMount } from 'svelte';
   import { workspacePermissions, workspaceSsoIdSchema } from '@swarmroom/protocol';
   import type { WorkspaceAccess } from '@swarmroom/protocol';
+  import WorkspaceCredits from '$lib/WorkspaceCredits.svelte';
   import WorkspaceAgents from '$lib/WorkspaceAgents.svelte';
   import WorkspaceAccessSettings from '$lib/WorkspaceAccessSettings.svelte';
   import VoiceRoom from '$lib/VoiceRoom.svelte';
@@ -22,7 +23,7 @@
   let channels = $state<Channel[]>([]);
   let workspaceId = $state('');
   let workspaceAccess = $state<WorkspaceAccess | null>(null);
-  let view = $state<'chat' | 'files' | 'tasks' | 'knowledge' | 'memory' | 'access' | 'agents'>('chat');
+  let view = $state<'chat' | 'files' | 'tasks' | 'knowledge' | 'memory' | 'access' | 'agents' | 'credits'>('chat');
   let channelId = $state('');
   let messages = $state<Message[]>([]);
   let unread = $state<Record<string, number>>({});
@@ -54,6 +55,9 @@
   const channel = $derived(availableChannels.find((item) => item.id === channelId));
   const canManageAccess = $derived(Boolean(workspaceAccess &&
     (workspaceAccess.permissions & (workspacePermissions.manageRoles | workspacePermissions.manageMembers))));
+
+  const creditPermissions = workspacePermissions.manageAgents | workspacePermissions.manageMembers;
+  const canManageCredits = $derived(((workspaceAccess?.permissions ?? 0) & creditPermissions) === creditPermissions);
 
   async function loadWorkspaceAccess(id: string) {
     const revision = ++accessRevision;
@@ -360,6 +364,7 @@
           <button type="button" aria-pressed={view === 'files'} onclick={() => { view = 'files'; }}>Files</button>
           <button type="button" aria-pressed={view === 'memory'} onclick={() => { view = 'memory'; }}>Memory</button>
           <button type="button" aria-pressed={view === 'agents'} onclick={() => { view = 'agents'; }}>Agents</button>
+          {#if canManageCredits}<button type="button" aria-pressed={view === 'credits'} onclick={() => { view = 'credits'; }}>Credits</button>{/if}
           {#if canManageAccess}<button type="button" aria-pressed={view === 'access'} onclick={() => { view = 'access'; }}>Access</button>{/if}
           <button type="button" aria-pressed={view === 'knowledge'} onclick={() => { view = 'knowledge'; }}>Knowledge</button>
         </div>
@@ -414,6 +419,8 @@
           <WorkspaceAgents {workspaceId} userId={profile.id}
             canManage={Boolean(workspaceAccess && (workspaceAccess.permissions & workspacePermissions.manageAgents))} />
         {/key}
+      {:else if workspace && view === 'credits' && canManageCredits}
+        {#key workspaceId}<WorkspaceCredits {workspaceId} />{/key}
       {:else if workspace && view === 'access' && workspaceAccess && canManageAccess}
         {#key workspaceId}
           <WorkspaceAccessSettings {workspaceId} access={workspaceAccess} onAccessChange={() => { socket?.close(); connect(); }} />

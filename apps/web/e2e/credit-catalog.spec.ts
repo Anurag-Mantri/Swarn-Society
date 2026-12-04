@@ -1,0 +1,42 @@
+import { expect, test, write } from './fixtures';
+
+test('paginates credit accounts and retries failed or malformed catalog and ledger responses', async ({ signIn, database }) => {
+  const { page, id: owner } = await signIn('catalog-reader');
+  const { id } = await write<{ id: string }>(page.request, '/api/servers', { name: 'Credit catalog' });
+  await database.query(`insert into agents(server_id, owner_id, name, role)
+    select $1,$2,'Agent ' || n,'teammate' from generate_series(1,105) n`, [id, owner]);
+  await page.goto('/');
+  await page.getByRole('button', { name: 'Credits', exact: true }).click();
+  const accounts = page.getByLabel('Known accounts');
+  await expect(accounts.locator('option')).toHaveCount(101);
+  const path = '**/credits/accounts?*';
+  await page.route(path, route => route.fulfill({ status: 503, json: { error: 'Catalog unavailable' } }));
+  await page.getByRole('button', { name: 'Load more accounts' }).click();
+  await expect(page.getByRole('alert')).toContainText('Catalog unavailable');
+  await page.unroute(path);
+  await page.route(path, route => route.fulfill({ json: { accounts: [false], nextCursor: null } }));
+  await page.getByRole('button', { name: 'Retry account list' }).click();
+  await expect(page.getByRole('alert')).toContainText('unexpected response');
+  await page.unroute(path);
+  await page.getByRole('button', { name: 'Retry account list' }).click();
+  await expect(accounts.locator('option')).toHaveCount(106);
+  await accounts.selectOption({ index: 105 });
+  const ledger = '**/credits?*';
+  await page.route(ledger, route => route.fulfill({ json: { balance: 5, entries: [] } }));
+  await page.getByRole('button', { name: 'View ledger' }).click();
+  await expect(page.getByRole('alert')).toContainText('unexpected response');
+  await page.unroute(ledger);
+  await page.getByRole('button', { name: 'View ledger' }).click();
+  await expect(page.getByText('0 credits', { exact: true })).toBeVisible();
+  let release!: () => void;
+  const gate = new Promise<void>(resolve => { release = resolve; });
+  await page.route(ledger, async route => { await gate; await route.fulfill({ json: { balance: '100', entries: [] } }); });
+  const pending = page.waitForRequest(request => request.url().includes('/credits?'));
+  await page.getByRole('button', { name: 'View ledger' }).click();
+  await pending;
+  await page.getByLabel('Account type').selectOption('host');
+  await expect(accounts.locator('option')).toHaveCount(1);
+  release();
+  await page.unrouteAll({ behavior: 'wait' });
+  await expect(page.getByRole('region', { name: 'Account entries' })).toHaveCount(0);
+});

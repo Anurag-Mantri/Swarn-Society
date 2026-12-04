@@ -1,4 +1,4 @@
-import { auditPageSchema } from '@swarmroom/protocol';
+import { auditPageSchema, creditAccountPageSchema, creditLedgerSchema, type CreditAccount } from '@swarmroom/protocol';
 import { taskRunSchema, taskRunListSchema } from '@swarmroom/protocol';
 import { workspaceAgentSchema, createdAgentSchema, agentHostSchema, assignedHostSchema, personalHostSchema, registeredHostSchema, rotatedHostSchema, revokedHostSchema } from '@swarmroom/protocol';
 import { workspaceAccessSchema, workspaceRoleSchema, workspaceMemberSchema, membershipResultSchema, channelRestrictionListSchema, channelRestrictionSchema } from '@swarmroom/protocol';
@@ -66,6 +66,19 @@ export const api = {
     const page = await request(auditPageSchema, `/api/servers/${encodeURIComponent(workspaceId)}/audit/export?${params}`, { signal });
     if (page.serverId !== workspaceId) throw new Error('The server returned an audit export for another workspace.');
     return page;
+  },
+  creditAccounts: async (workspaceId: string, kind: CreditAccount['kind'], after: string | null, signal: AbortSignal) => {
+    const query = new URLSearchParams({ kind });
+    if (after) query.set('after', after);
+    return request(creditAccountPageSchema, `/api/servers/${encodeURIComponent(workspaceId)}/credits/accounts?${query}`, { signal });
+  },
+  creditLedger: async (workspaceId: string, { kind, id }: CreditAccount, signal: AbortSignal) => {
+    const query = new URLSearchParams({ kind, id });
+    const ledger = await request(creditLedgerSchema, `/api/servers/${encodeURIComponent(workspaceId)}/credits?${query}`, { signal });
+    if (ledger.entries.some((entry) => entry.serverId !== workspaceId)) {
+      throw new Error('The server returned an invalid credit ledger.');
+    }
+    return ledger;
   },
   workspaceRoles: (workspaceId: string) =>
     request(workspaceRoleSchema.array(), `/api/servers/${encodeURIComponent(workspaceId)}/roles`),

@@ -1,15 +1,20 @@
-import { creditAccountSchema, creditEntrySchema, type CreditAccount } from "@swarmroom/protocol";
-import { and, desc, eq, ne, or, sql } from "drizzle-orm";
+import { creditAccountSchema, creditEntrySchema, type CreditAccount, type CreditAccountPage } from "@swarmroom/protocol";
+import { and, desc, eq, exists, gt, ne, or, sql } from "drizzle-orm";
 import type { FastifyPluginAsync, FastifyReply, FastifyRequest } from "fastify";
 import { z } from "zod";
 import { requireUser } from "../auth.js";
 import { hasServerPermission } from "../channel-access.js";
 import { db } from "../db/index.js";
-import { agents, creditEntries, hosts, members, servers } from "../db/schema.js";
+import { agentHosts, agents, creditEntries, hosts, members, servers } from "../db/schema.js";
 import { permissions } from "../permissions.js";
 
 const path = "/api/servers/:serverId/credits";
 const paramsSchema = z.object({ serverId: z.string().uuid() });
+const accountPageQuery = z.object({
+  kind: creditAccountSchema.shape.kind,
+  after: creditAccountSchema.shape.id.optional(),
+}).strict();
+const accountPageSize = 100;
 type Transaction = Parameters<Parameters<typeof db.transaction>[0]>[0];
 
 async function access(request: FastifyRequest, reply: FastifyReply) {
@@ -55,6 +60,30 @@ async function balance(query: typeof db | Transaction, serverId: string, account
 }
 
 export const creditRoutes: FastifyPluginAsync = async (app) => {
+  app.get(`${path}/accounts`, async (request, reply) => {
+    const authorized = await access(request, reply);
+    if (!authorized) return;
+    const query = accountPageQuery.safeParse(request.query);
+    if (!query.success) return reply.code(400).send({ error: "Provide a valid account kind and cursor." });
+    const { serverId, actorId } = authorized;
+    const { kind, after } = query.data;
+    const scopedAssignments = db.select({ id: agentHosts.agentId }).from(agentHosts)
+      .innerJoin(agents, eq(agents.id, agentHosts.agentId))
+      .where(and(eq(agentHosts.hostId, hosts.id), eq(agents.serverId, serverId), eq(agentHosts.enabled, true)));
+    const rows = kind === "agent"
+      ? await db.select({ id: agents.id, label: agents.name }).from(agents)
+        .where(and(eq(agents.serverId, serverId), after ? gt(agents.id, after) : undefined))
+        .orderBy(agents.id).limit(accountPageSize + 1)
+      : await db.select({ id: hosts.id, label: hosts.machineLabel }).from(hosts)
+        .innerJoin(members, and(eq(members.userId, hosts.ownerId), eq(members.serverId, serverId)))
+        .where(and(ne(hosts.status, "revoked"), or(eq(hosts.ownerId, actorId), exists(scopedAssignments)),
+          after ? gt(hosts.id, after) : undefined))
+        .orderBy(hosts.id).limit(accountPageSize + 1);
+    const accounts = rows.slice(0, accountPageSize).map((account) => ({ ...account, kind }));
+    const page: CreditAccountPage = { accounts, nextCursor: rows.length > accountPageSize ? accounts.at(-1)!.id : null };
+    return reply.header("Cache-Control", "no-store").send(page);
+  });
+
   app.get(path, async (request, reply) => {
     const authorized = await access(request, reply);
     if (!authorized) return;

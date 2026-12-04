@@ -16,3 +16,28 @@ export const creditEntrySchema = z.object({
 });
 
 export type CreditAccount = z.infer<typeof creditAccountSchema>;
+
+export const creditAccountPageSchema = z.object({
+  accounts: z.array(creditAccountSchema.extend({ label: z.string() })),
+  nextCursor: z.string().uuid().nullable(),
+});
+
+export const creditLedgerSchema = z.object({
+  balance: z.string().regex(/^\d+$/),
+  entries: z.array(z.object({
+    id: z.string().uuid(),
+    serverId: z.string().uuid(),
+    requestId: z.string().uuid(),
+    actorId: z.string().uuid(),
+    fromKind: creditAccountSchema.shape.kind.nullable(),
+    fromId: z.string().uuid().nullable(),
+    toKind: creditAccountSchema.shape.kind,
+    toId: z.string().uuid(),
+    amount: z.number().int().positive(),
+    reason: z.string(),
+    createdAt: z.string().datetime(),
+  })),
+});
+
+export type CreditAccountPage = z.infer<typeof creditAccountPageSchema>;
+export type CreditLedger = z.infer<typeof creditLedgerSchema>;
