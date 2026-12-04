@@ -2,6 +2,8 @@ import { z } from "zod";
 import { channelKindSchema } from "./channel-kind.js";
 import { channelRestrictionSchema } from "./channel-restrictions.js";
 
+export const workspaceAccessChangedCode = 4003;
+
 export const workspaceAccountIdSchema = z.string().uuid();
 
 export const workspacePermissions = {

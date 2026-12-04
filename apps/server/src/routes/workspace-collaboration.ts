@@ -1,7 +1,9 @@
 import type { KnowledgeEvent } from "@swarmroom/knowledge-graph";
+import { workspaceAccessChangedCode } from "@swarmroom/protocol";
 import { Hocuspocus } from "@hocuspocus/server";
 import { eq } from "drizzle-orm";
 import type { FastifyPluginAsync, FastifyRequest } from "fastify";
+import type { WebSocket } from "ws";
 import * as Y from "yjs";
 import { z } from "zod";
 import { getSessionUser } from "../auth.js";
@@ -16,6 +18,15 @@ const documentId = z.string().uuid();
 const writeMask = permissions.readMessages | permissions.sendMessages;
 const maxDocumentBytes = 192 * 1024;
 type Context = { userId: string; serverId?: string; workspaces: Set<string> };
+const connections = new Set<{ userId: string; socket: WebSocket; workspaces: Set<string> }>();
+
+export function refreshWorkspaceCollaborators(serverId: string, userId: string) {
+  for (const connection of connections) {
+    if (connection.userId === userId && connection.workspaces.has(serverId)) {
+      connection.socket.close(workspaceAccessChangedCode, "Workspace access changed");
+    }
+  }
+}
 type FileEdit = Extract<KnowledgeEvent, { type: "file.changed" }>;
 
 async function storeDocument(id: string, update: Uint8Array, edits: FileEdit[]): Promise<void> {
@@ -53,7 +64,8 @@ export const workspaceCollaborationRoutes: FastifyPluginAsync = async (app) => {
       if (!id.success) throw new Error("Workspace file is unavailable.");
       const [file] = await db.select({ serverId: workspaceFiles.serverId })
         .from(workspaceFiles).where(eq(workspaceFiles.id, id.data)).limit(1);
-      if (!file || !await hasServerPermission(file.serverId, context.userId, permissions.readMessages)) {
+      if (!file) throw new Error("Workspace file is unavailable.");
+      if (!await hasServerPermission(file.serverId, context.userId, permissions.readMessages)) {
         throw new Error("Workspace file is unavailable.");
       }
       context.workspaces.add(file.serverId);
@@ -113,8 +125,9 @@ export const workspaceCollaborationRoutes: FastifyPluginAsync = async (app) => {
   }, (socket, request) => {
     const userId = authenticated.get(request);
     if (!userId) return socket.close(1008, "Invalid session.");
+    const connection = { userId, socket, workspaces: new Set<string>() };
     const handshake = new Request(new URL(request.url, origin), { headers: { origin } });
-    const workspaces = new Set<string>();
+    const workspaces = connection.workspaces;
     // Broadcasts bypass beforeSync on passive readers. Authorize each outbound
     // batch before delivery, keeping frames in order and bounding pending data.
     let pending: Uint8Array[] = [];
@@ -156,14 +169,18 @@ export const workspaceCollaborationRoutes: FastifyPluginAsync = async (app) => {
         void flush();
       },
       close: (code, reason) => socket.close(code, reason),
-    }, handshake, { userId, workspaces });
+    }, handshake, { userId, workspaces: connection.workspaces });
+    connections.add(connection);
     socket.on("error", (error) => app.log.debug({ error }, "Collaboration connection failed"));
     socket.on("message", (raw, isBinary) => {
       if (!isBinary) return socket.close(1003, "Workspace updates must be binary.");
       const data = Buffer.isBuffer(raw) ? raw : Array.isArray(raw) ? Buffer.concat(raw) : Buffer.from(raw);
       client.handleMessage(data);
     });
-    socket.once("close", () => client.handleClose());
+    socket.once("close", () => {
+      connections.delete(connection);
+      client.handleClose();
+    });
   });
 
   app.addHook("preClose", async () => {

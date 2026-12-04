@@ -187,7 +187,7 @@ export type { ChannelUnread } from "./notifications.js";
 export { taskBidCandidatesSchema, agentBidResultSchema } from "./agent-bids.js";
 export type { TaskBidCandidate, TaskBidRequest, TaskBidResponse } from "./agent-bids.js";
 export { containsKnownSecret } from "./secret-patterns.js";
-export { workspaceAccountIdSchema, workspacePermissions, workspaceAccessSchema, workspaceRoleSchema, workspaceMemberSchema, membershipResultSchema } from "./workspace-access.js";
+export { workspaceAccessChangedCode, workspaceAccountIdSchema, workspacePermissions, workspaceAccessSchema, workspaceRoleSchema, workspaceMemberSchema, membershipResultSchema } from "./workspace-access.js";
 export type { WorkspaceAccess, WorkspaceMember, WorkspaceRole, ChannelRestriction } from "./workspace-access.js";
 export * from "./agent-directory.js";
 export * from "./task-runs.js";

@@ -304,3 +304,10 @@ Date: 2026-11-30
 Context: Workspaces can delegate member and role administration while keeping other capabilities restricted.
 Decision: Require the caller to hold all permission bits in any role they create or grant, including an implicit default Member grant. Reserve the Owner role for the workspace owner and derive ownership from the workspace record.
 Consequences: Delegated administrators can grant roles within their scope. Existing grants of the reserved role confer permissions only on the recorded owner.
+
+### D-046: Workspace owners revoke individual role grants
+Status: Accepted
+Date: 2026-11-30
+Context: Removing a role can also remove channel denials, which may increase a member's effective access.
+Decision: Allow the recorded workspace owner to revoke a grant. Serialize explicit role mutations within a workspace, and close the affected user's collaboration connections for that workspace so a reconnect checks current permissions.
+Consequences: Other grants and membership are preserved. The Owner role is reserved. Open chat tabs reload workspace access after reconnecting.

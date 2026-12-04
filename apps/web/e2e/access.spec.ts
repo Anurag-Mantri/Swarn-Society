@@ -65,3 +65,35 @@ test('keeps channel restrictions scoped to the selected channel and rejects malf
   await settings.getByRole('button', { name: 'Save channel restrictions' }).click();
   await expect(page.getByRole('alert')).toContainText('unexpected response');
 });
+
+test('an owner revokes a role and the teammate loses the open collaboration connection', async ({ signIn }) => {
+  const { page: owner } = await signIn('revocation-owner');
+  const teammate = await signIn('revocation-teammate');
+  const { id: serverId } = await write<Identified>(owner.request, '/api/servers', { name: 'Revocation workspace' });
+  const workspace = `/api/servers/${serverId}`;
+  const { id: roleId } = await write<Identified>(owner.request, `${workspace}/roles`, {
+    name: 'Editor', permissions: workspacePermissions.readMessages | workspacePermissions.sendMessages,
+  });
+  await write(owner.request, `${workspace}/members`, { userId: teammate.id, roleId });
+  await write(owner.request, `${workspace}/files`, { path: 'example.txt' });
+  await write(owner.request, `${workspace}/channels`, { name: 'example', kind: 'text' });
+
+  const { page } = teammate;
+  const opening = page.waitForEvent('websocket', { predicate: (socket) => socket.url().endsWith('/collaboration') });
+  await page.goto('/');
+  await page.getByRole('button', { name: 'Files', exact: true }).click();
+  const collaboration = await opening;
+  await expect(page.getByText('Connected', { exact: true })).toBeVisible();
+  await expect(page.getByRole('button', { name: 'example text' })).toBeVisible();
+  expect((await page.request.get(`${workspace}/files`)).status()).toBe(200);
+  const closed = collaboration.waitForEvent('close');
+
+  await owner.goto('/');
+  await owner.getByRole('button', { name: 'Access', exact: true }).click();
+  await owner.getByRole('button', { name: 'Revoke Editor from revocation-teammate' }).click();
+  await expect(owner.getByText('Role revoked.', { exact: true })).toBeVisible();
+  await closed;
+  expect((await page.request.get(`${workspace}/files`)).status()).toBe(403);
+  await expect(page.getByRole('button', { name: 'example text' })).toHaveCount(0);
+  await expect(owner.getByText('revocation-teammate', { exact: true })).toBeVisible();
+});

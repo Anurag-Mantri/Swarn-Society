@@ -43,7 +43,7 @@ async function request<T>(schema: z.ZodType<T>, path: string, options?: RequestI
       : 'The request failed. Try again.';
     throw new ApiError(response.status, message);
   }
-  const result = schema.safeParse(await response.json());
+  const result = schema.safeParse(response.status === 204 ? undefined : await response.json());
   if (!result.success) throw new ApiError(response.status, 'The server returned an unexpected response. Reload and try again.');
   return result.data;
 }
@@ -90,6 +90,11 @@ export const api = {
     request(workspaceMemberSchema.array(), `/api/servers/${encodeURIComponent(workspaceId)}/members`),
   addWorkspaceMember: (workspaceId: string, userId: string, roleId?: string) =>
     post(membershipResultSchema, `/api/servers/${encodeURIComponent(workspaceId)}/members`, { userId, roleId }),
+  revokeMemberRole: (workspaceId: string, userId: string, roleId: string) =>
+    request(z.undefined(),
+      `/api/servers/${encodeURIComponent(workspaceId)}/members/${encodeURIComponent(userId)}/roles/${encodeURIComponent(roleId)}`,
+      { method: 'DELETE' },
+    ),
   channelRestrictions: (channelId: string) =>
     request(channelRestrictionListSchema, `/api/channels/${encodeURIComponent(channelId)}/role-restrictions`),
   saveChannelRestriction: (channelId: string, roleId: string, denied: number) =>
