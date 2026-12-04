@@ -4,7 +4,7 @@ import { randomBytes, randomUUID } from "node:crypto";
 import { expect, it, vi } from "vitest";
 import { db, pool } from "../db/index.js";
 import { knowledgeSources } from "../db/knowledge-schema.js";
-import { agents, hosts, sessions, taskPosts, users } from "../db/schema.js";
+import { agentHosts, agents, hosts, sessions, taskPosts, users } from "../db/schema.js";
 import { app } from "../index.js";
 import { permissions } from "../permissions.js";
 import { hashSecret } from "../security.js";

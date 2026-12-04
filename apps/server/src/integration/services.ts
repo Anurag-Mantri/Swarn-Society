@@ -1,5 +1,5 @@
 import { auditPageSchema, creditAccountPageSchema, creditLedgerSchema, hostExtensionApprovalRecordSchema, type VoiceTokenRequest } from "@swarmroom/protocol";
-import { eq } from "drizzle-orm";
+import { and, eq } from "drizzle-orm";
 import { randomBytes, randomUUID } from "node:crypto";
 import { expect, it } from "vitest";
 import { db } from "../db/index.js";

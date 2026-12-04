@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import cookiePlugin from "@fastify/cookie";
 import { eq } from "drizzle-orm";
 import Fastify from "fastify";

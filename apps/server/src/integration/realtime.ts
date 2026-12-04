@@ -1,10 +1,10 @@
 import { and, eq } from "drizzle-orm";
 import { randomBytes, randomUUID } from "node:crypto";
 import { expect, it } from "vitest";
-import WebSocket from "ws";
+import WebSocket, { type RawData } from "ws";
 import { config } from "../config.js";
 import { db } from "../db/index.js";
-import { knowledgeSources } from "../db/knowledge-schema.js";
+import { knowledgeEdges, knowledgeEdgeSources, knowledgeSources } from "../db/knowledge-schema.js";
 import { agentHosts, agentUsage, agents, channels, hosts, members, messages, users } from "../db/schema.js";
 import { deactivateHost } from "../hosts/registration.js";
 import { app, expireStaleHosts } from "../index.js";

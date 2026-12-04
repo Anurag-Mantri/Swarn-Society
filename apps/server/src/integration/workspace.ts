@@ -1,3 +1,4 @@
+import WebSocket, { type RawData } from "ws";
 import { channel as diagnosticsChannel } from "node:diagnostics_channel";
 import { and, eq } from "drizzle-orm";
 import { randomBytes, randomUUID } from "node:crypto";
