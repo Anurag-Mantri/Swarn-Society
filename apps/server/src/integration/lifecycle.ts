@@ -1,12 +1,15 @@
 import { eq } from "drizzle-orm";
 import { spawn } from "node:child_process";
 import { once } from "node:events";
-import { createServer } from "node:net";
+import { connect, createServer, type Socket } from "node:net";
 import { setTimeout as wait } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { expect, it } from "vitest";
 import WebSocket from "ws";
-import { db } from "../db/index.js";
+import Fastify from "fastify";
+import { createReadinessPool } from "../db/readiness.js";
+import { healthRoutes } from "../routes/health.js";
+import { db, pool } from "../db/index.js";
 import { hosts } from "../db/schema.js";
 import type { ScenarioFixture } from "./fixture.js";
 import { connectWebSocket, nextWebSocketFrame } from "./websocket.js";
@@ -21,6 +24,53 @@ export function registerLifecycleScenarios(fixture: ScenarioFixture) {
     expect(readiness.statusCode).toBe(200);
     expect(liveness.json()).toEqual({ ok: true });
     expect(readiness.json()).toEqual({ ok: true });
+  });
+
+  it("reconnects readiness after a connected socket stops delivering PostgreSQL replies", async () => {
+    const target = new URL(process.env.TEST_DATABASE_URL!);
+    const sockets = new Set<Socket>();
+    let firstUpstream: Socket | undefined;
+    let connections = 0;
+    const proxy = createServer(client => {
+      const upstream = connect(Number(target.port || 5432), target.hostname);
+      connections++;
+      firstUpstream ??= upstream;
+      for (const socket of [upstream, client]) {
+        sockets.add(socket);
+        socket.on("error", () => socket.destroy());
+        socket.once("close", () => {
+          sockets.delete(socket);
+          client.destroy();
+          upstream.destroy();
+        });
+      }
+      client.pipe(upstream).pipe(client);
+    });
+    proxy.listen(0, "127.0.0.1");
+    await once(proxy, "listening");
+    const address = proxy.address();
+    if (!address || typeof address === "string") throw new Error("Database proxy did not bind.");
+    const proxied = new URL(target);
+    proxied.hostname = "127.0.0.1";
+    proxied.port = String(address.port);
+    const probe = createReadinessPool(proxied.href);
+    const server = Fastify();
+    try {
+      await server.register(healthRoutes, { checkDatabase: () => probe.query("SELECT 1") });
+      expect((await server.inject("/health")).statusCode).toBe(200);
+      firstUpstream!.pause();
+      await pool.query("SELECT 1");
+      const stalled = await Promise.all([server.inject("/health"), server.inject("/health")]);
+      expect(stalled.map(response => response.statusCode)).toEqual([503, 503]);
+      expect(connections).toBe(1);
+      expect((await server.inject("/health")).statusCode).toBe(200);
+      expect(connections).toBe(2);
+    } finally {
+      await server.close();
+      await probe.end();
+      for (const socket of sockets) socket.destroy();
+      await new Promise<void>(resolve => proxy.close(() => resolve()));
+    }
   });
 
   it.skipIf(process.platform === "win32")("drains connected hosts on control-plane shutdown", async () => {

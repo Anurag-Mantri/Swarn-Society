@@ -450,7 +450,15 @@ export function registerTaskScenarios(fixture: ScenarioFixture) {
     const { id: channelId } = channel.json<{ id: string }>();
     const [agent] = await db.insert(agents).values({ serverId, ownerId: userId, name: "runner", role: "Quality" }).returning();
     const token = randomBytes(32).toString("base64url");
-    await db.insert(hosts).values({ ownerId: userId, machineLabel: "Execution host", tokenHash: hashSecret(token) });
+    const [hostOwner] = await db.insert(users).values({ githubId: randomUUID(), handle: "run-host-owner" }).returning();
+    const membership = await inject({ method: "POST", url: `/api/servers/${serverId}/members`,
+      headers, payload: { userId: hostOwner!.id } });
+    expect(membership.statusCode).toBe(201);
+    const { roleId } = membership.json<{ roleId: string }>();
+    const [host] = await db.insert(hosts).values({
+      ownerId: hostOwner!.id, machineLabel: "Execution host", tokenHash: hashSecret(token),
+    }).returning();
+    await db.insert(agentHosts).values({ agentId: agent!.id, hostId: host!.id });
     const tasks = `/api/channels/${channelId}/tasks`;
     const task = await inject({ method: "POST", url: tasks, headers, payload: { title: "Review the checklist" } });
     const { id: taskId } = task.json<{ id: string }>();
@@ -473,6 +481,31 @@ export function registerTaskScenarios(fixture: ScenarioFixture) {
       await registered;
       const awaitRequest = () => nextWebSocketFrame(socket, "sandbox run request", (frame) =>
         typeof frame === "object" && frame !== null && "t" in frame && frame.t === "task.run.request");
+      const sentRuns: string[] = [];
+      socket.on("message", raw => {
+        const frame = JSON.parse(raw.toString());
+        if (frame.t === "task.run.request") sentRuns.push(frame.runId);
+      });
+      const lock = await pool.connect();
+      const restriction = (denied: number) => inject({ method: "PUT",
+        url: `/api/channels/${channelId}/role-restrictions/${roleId}`, headers, payload: { denied } });
+      try {
+        await lock.query("begin");
+        await lock.query("select id from task_posts where id = $1 for update", [taskId]);
+        const pending = Promise.resolve(start());
+        const { rows: [blocker] } = await lock.query<{ pid: number }>("select pg_backend_pid() as pid");
+        await vi.waitFor(async () => {
+          const waiting = await pool.query("select 1 from pg_stat_activity where $1 = any(pg_blocking_pids(pid))", [blocker!.pid]);
+          expect(waiting.rowCount).toBeGreaterThan(0);
+        });
+        expect((await restriction(permissions.readMessages)).statusCode).toBe(200);
+        await lock.query("commit");
+        expect((await pending).statusCode).toBe(403);
+      } finally {
+        await lock.query("rollback");
+        lock.release();
+      }
+      expect((await restriction(0)).statusCode).toBe(200);
       const waiting = awaitRequest();
       const requestId = randomUUID();
       const started = await start(requestId);
@@ -480,6 +513,7 @@ export function registerTaskScenarios(fixture: ScenarioFixture) {
       const run = started.json<TaskRun>();
       const frame = await waiting as TaskRunRequest;
       expect(frame).toMatchObject({ runId: run.id, agent: "runner", title: "Review the checklist", requesterId: userId });
+      expect(sentRuns).toEqual([run.id]);
       const retry = await start(requestId);
       expect(retry.statusCode).toBe(200);
       expect(retry.json<TaskRun>().id).toBe(run.id);
