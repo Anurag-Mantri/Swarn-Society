@@ -1,4 +1,4 @@
-import { auditPageSchema, creditAccountPageSchema, creditLedgerSchema, type CreditAccount } from '@swarmroom/protocol';
+import { auditPageSchema, creditAccountPageSchema, creditLedgerSchema, type CreditAccount, type CreditEntryInput } from '@swarmroom/protocol';
 import { taskRunSchema, taskRunListSchema } from '@swarmroom/protocol';
 import { workspaceAgentSchema, createdAgentSchema, agentHostSchema, assignedHostSchema, personalHostSchema, registeredHostSchema, rotatedHostSchema, revokedHostSchema } from '@swarmroom/protocol';
 import { workspaceAccessSchema, workspaceRoleSchema, workspaceMemberSchema, membershipResultSchema, channelRestrictionListSchema, channelRestrictionSchema } from '@swarmroom/protocol';
@@ -72,6 +72,8 @@ export const api = {
     if (after) query.set('after', after);
     return request(creditAccountPageSchema, `/api/servers/${encodeURIComponent(workspaceId)}/credits/accounts?${query}`, { signal });
   },
+  recordCredit: (workspaceId: string, entry: CreditEntryInput) =>
+    post(creditLedgerSchema.shape.entries.element, `/api/servers/${encodeURIComponent(workspaceId)}/credits`, entry),
   creditLedger: async (workspaceId: string, { kind, id }: CreditAccount, signal: AbortSignal) => {
     const query = new URLSearchParams({ kind, id });
     const ledger = await request(creditLedgerSchema, `/api/servers/${encodeURIComponent(workspaceId)}/credits?${query}`, { signal });

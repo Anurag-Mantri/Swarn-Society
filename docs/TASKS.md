@@ -91,5 +91,6 @@ Keep each pull request on one task or a tightly related task group.
 - [x] Download workspace audit exports from the web client.
 - [x] Add the internal agent-host credit ledger.
 - [x] View workspace credit balances and recent entries in the web client.
+- [x] Issue and transfer internal credits from the web client.
 - [x] Add a [free and paid infrastructure guide](INFRASTRUCTURE.md).
 - [ ] Do not implement real-money transfers or a plugin marketplace first.

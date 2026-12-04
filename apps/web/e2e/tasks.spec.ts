@@ -224,7 +224,8 @@ test('retries run starts, polls outcomes and ignores a late poll after stopping'
   await page.getByRole('button', { name: 'Use output as completion draft' }).click();
   await expect(page.getByLabel('Result (optional)')).toHaveValue('Draft from the host');
   list = [{ ...base, status: 'succeeded', output: null }];
-  await page.reload();
-  await page.getByText('Agent runs', { exact: true }).click();
+  const summary = page.getByText('Agent runs', { exact: true });
+  await summary.click();
+  await summary.click();
   await expect(page.getByRole('alert')).toContainText('unexpected response');
 });
