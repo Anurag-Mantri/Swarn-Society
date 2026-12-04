@@ -65,10 +65,10 @@ export const workspaceCollaborationRoutes: FastifyPluginAsync = async (app) => {
       const [file] = await db.select({ serverId: workspaceFiles.serverId })
         .from(workspaceFiles).where(eq(workspaceFiles.id, id.data)).limit(1);
       if (!file) throw new Error("Workspace file is unavailable.");
-      context.workspaces.add(file.serverId);
       if (!await hasServerPermission(file.serverId, context.userId, permissions.readMessages)) {
         throw new Error("Workspace file is unavailable.");
       }
+      context.workspaces.add(file.serverId);
       connectionConfig.readOnly = !await hasServerPermission(file.serverId, context.userId, writeMask);
       return { serverId: file.serverId };
     },
