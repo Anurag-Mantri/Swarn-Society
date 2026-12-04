@@ -3,7 +3,7 @@ import { channel as diagnosticsChannel } from "node:diagnostics_channel";
 import cookie from "@fastify/cookie";
 import rateLimit from "@fastify/rate-limit";
 import websocket from "@fastify/websocket";
-import { createAgentSchema, createChannelSchema, createHostSchema, inboundFrameSchema, threadedHostProtocolVersion, type TaskBidRequest, type TaskBidResponse, type TaskRunCancel, type TaskRunRequest, type TaskRunResponse, type VoiceGrant, type VoiceTokenRequest } from "@swarmroom/protocol";
+import { createAgentSchema, createChannelSchema, createHostSchema, inboundFrameSchema, maximumInboundFrameBytes, threadedHostProtocolVersion, type TaskBidRequest, type TaskBidResponse, type TaskRunCancel, type TaskRunRequest, type TaskRunResponse, type VoiceGrant, type VoiceTokenRequest } from "@swarmroom/protocol";
 import { eq, and, lt, ne } from "drizzle-orm";
 import Fastify from "fastify";
 import type { WebSocket } from "ws";
@@ -611,7 +611,7 @@ app.get("/ws", { websocket: true }, (socket: WebSocket, request) => {
   socket.on("message", (raw) => {
     let type: string | undefined;
     void (async () => {
-      if (Buffer.byteLength(raw.toString()) > 16 * 1024) {
+      if (Buffer.byteLength(raw.toString()) > maximumInboundFrameBytes) {
         socket.close(1009, "Chat frame is too large");
         return;
       }
