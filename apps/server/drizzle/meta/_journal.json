@@ -169,6 +169,13 @@
       "when": 1795619871648,
       "tag": "0023_agent_bid_source",
       "breakpoints": true
+    },
+    {
+      "idx": 24,
+      "version": "7",
+      "when": 1795620477185,
+      "tag": "0024_host_connection_presence",
+      "breakpoints": true
     }
   ]
 }

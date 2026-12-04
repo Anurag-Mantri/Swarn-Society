@@ -14,7 +14,7 @@ const serverParams = z.object({ serverId: z.string().uuid() });
 const settingsPath = "/api/servers/:serverId/voice";
 type Options = {
   broker: HostRequestBroker<VoiceTokenRequest, VoiceGrant>;
-  findConnection: (hostId: string, tokenHash: string) => HostRequestConnection<VoiceTokenRequest> | undefined;
+  findConnection: (hostId: string, tokenHash: string, connectionId: string | null) => HostRequestConnection<VoiceTokenRequest> | undefined;
 };
 
 async function workspaceOwner(serverId: string) {
@@ -23,7 +23,7 @@ async function workspaceOwner(serverId: string) {
 }
 
 function selectedHost(serverId: string) {
-  return db.select({ hostId: hosts.id, tokenHash: hosts.tokenHash }).from(voiceHosts)
+  return db.select({ hostId: hosts.id, tokenHash: hosts.tokenHash, connectionId: hosts.connectionId, status: hosts.status }).from(voiceHosts)
     .innerJoin(servers, eq(servers.id, voiceHosts.serverId))
     .innerJoin(hosts, and(eq(hosts.id, voiceHosts.hostId), eq(hosts.ownerId, servers.ownerId)))
     .where(and(eq(voiceHosts.serverId, serverId), ne(hosts.status, "revoked"))).limit(1);
@@ -40,11 +40,15 @@ export const voiceRoutes: FastifyPluginAsync<Options> = async (app, { broker, fi
       return reply.code(403).send({ error: "Only the workspace owner can view voice settings." });
     }
     const [selected] = await selectedHost(serverId);
-    const owned = await db.select({ id: hosts.id, machineLabel: hosts.machineLabel, tokenHash: hosts.tokenHash }).from(hosts)
+    const owned = await db.select({
+      id: hosts.id, machineLabel: hosts.machineLabel, tokenHash: hosts.tokenHash, connectionId: hosts.connectionId, status: hosts.status,
+    }).from(hosts)
       .where(and(eq(hosts.ownerId, user.id), ne(hosts.status, "revoked"))).orderBy(hosts.machineLabel, hosts.id);
     return reply.header("Cache-Control", "no-store").send({
       hostId: selected?.hostId ?? null,
-      hosts: owned.map(({ id, machineLabel, tokenHash }) => ({ id, machineLabel, connected: !!findConnection(id, tokenHash) })),
+      hosts: owned.map(({ id, machineLabel, tokenHash, connectionId, status }) => ({
+        id, machineLabel, connected: status === "online" && !!findConnection(id, tokenHash, connectionId),
+      })),
     });
   });
 
@@ -84,7 +88,7 @@ export const voiceRoutes: FastifyPluginAsync<Options> = async (app, { broker, fi
       return reply.code(403).send({ error: "You cannot join this voice channel." });
     }
     const [selected] = await selectedHost(channel.serverId);
-    const connection = selected && findConnection(selected.hostId, selected.tokenHash);
+    const connection = selected?.status === "online" && findConnection(selected.hostId, selected.tokenHash, selected.connectionId);
     if (!selected || !connection) {
       return reply.code(503).send({ error: "The workspace voice host is unavailable." });
     }
@@ -94,8 +98,8 @@ export const voiceRoutes: FastifyPluginAsync<Options> = async (app, { broker, fi
       userId: user.id, displayName: user.handle, canPublish, channelId: channel.id, serverId: channel.serverId,
     }));
     const [current] = await selectedHost(channel.serverId);
-    if (!grant || current?.hostId !== selected.hostId || current.tokenHash !== selected.tokenHash ||
-        findConnection(current.hostId, current.tokenHash)?.connectionId !== connection.connectionId) {
+    if (!grant || current?.status !== "online" || current.hostId !== selected.hostId || current.tokenHash !== selected.tokenHash ||
+        findConnection(current.hostId, current.tokenHash, current.connectionId)?.connectionId !== connection.connectionId) {
       return reply.code(503).send({ error: "The workspace voice host could not issue a join token." });
     }
     if (!await hasChannelPermission(channel, user.id, canPublish ? permissions.sendMessages : permissions.readMessages)) {

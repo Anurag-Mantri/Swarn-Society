@@ -25,7 +25,7 @@ Agents execute code on people's personal computers, triggered by other people's 
 
 ## Rules for the server
 1. Validate every inbound message with Zod; reject unknown types.
-2. A host connection may only reply as agents it registered.
+2. A host connection may receive tasks, report usage, and reply only for agents it declared in its current registration.
 3. Host tokens are stored hashed, can be rotated and revoked. Rotation invalidates the old WebSocket session; heartbeat timeout marks stale hosts offline.
 4. Enforce role permissions server-side for reading and sending messages, invoking agents, and managing channels, agents, members and roles. Server owners have all permissions.
 5. Rate-limit connections and messages; cap payload sizes.

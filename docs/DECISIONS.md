@@ -283,3 +283,10 @@ Date: 2026-11-25
 Context: Agents can assess tasks and suggest a plan, while humans retain assignment control and hosts retain control over model usage.
 Decision: Let the task author solicit a bid from an idle agent whose owner has channel access and whose own host has explicitly opted in with hard token caps. Run the decision in the normal sandbox. Save valid proposals through the same task bid transaction as member bids.
 Consequences: A draft or decline cannot assign a task. The server rejects duplicate requests and rechecks host and channel eligibility before saving a proposal.
+
+### D-043: Host routing and presence belong to the current connection
+Status: Accepted
+Date: 2026-11-25
+Context: Host authorization can change independently of the agent names a daemon declares. Reconnecting daemons also need a presence update to survive a previous socket closing.
+Decision: Bind a host's persisted presence to the connection ID issued at registration. Scope heartbeat and disconnect updates to that ID. Verify that each task dispatch, reply and usage report belongs to the live registration and includes an agent declared on that connection.
+Consequences: Routing skips hosts that have not declared the agent and moves to the next available authorized host by priority. A prior connection cannot overwrite the replacement connection's current state.
