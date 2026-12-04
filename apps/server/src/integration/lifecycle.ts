@@ -38,7 +38,7 @@ export function registerLifecycleScenarios(fixture: ScenarioFixture) {
     await once(portReservation, "close");
     if (!address || typeof address === "string") throw new Error("Could not reserve a test server port");
     const { port } = address;
-    const child = spawn(process.execPath, ["--import", "tsx", fileURLToPath(new URL("./main.ts", import.meta.url))], {
+    const child = spawn(process.execPath, ["--import", "tsx", fileURLToPath(new URL("../main.ts", import.meta.url))], {
       env: { ...process.env, PORT: String(port) }, stdio: "ignore",
     });
     const exited = new Promise<{ code: number | null; signal: NodeJS.Signals | null }>((resolve, reject) => {
