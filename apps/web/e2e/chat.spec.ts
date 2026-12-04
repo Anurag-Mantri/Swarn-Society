@@ -1,3 +1,4 @@
+import { initSchema } from '@swarmroom/protocol';
 import type { WebSocketRoute } from '@playwright/test';
 import { expect, test, write } from './fixtures';
 
@@ -49,4 +50,18 @@ test('authenticates chat, refreshes validated messages, and keeps the selected c
   await expect.poll(() => sockets.length).toBe(2);
   await expect(page.getByRole('status')).toHaveText('Chat connected');
   await expect(page.getByRole('region', { name: 'beta' })).toBeVisible();
+});
+
+test('receives an authenticated init frame through the browser origin', async ({ signIn }) => {
+  const { page } = await signIn('handshake-member');
+  const workspace = await write<{ id: string }>(page.request, '/api/servers', { name: 'Handshake' });
+  const channel = await write<{ id: string }>(page.request, `/api/servers/${workspace.id}/channels`, { name: 'private-room' });
+  const firstFrame = page.waitForEvent('websocket', socket => new URL(socket.url()).pathname === '/ws')
+    .then(socket => Promise.race([
+      socket.waitForEvent('framereceived').then(frame => frame.payload.toString()),
+      socket.waitForEvent('close').then(() => { throw new Error('Chat socket closed before initialization.'); }),
+    ]));
+  await page.goto('/');
+  const init = initSchema.parse(JSON.parse(await firstFrame));
+  expect(init.channels).toContainEqual(expect.objectContaining({ id: channel.id, serverId: workspace.id }));
 });

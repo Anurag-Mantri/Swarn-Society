@@ -22,6 +22,7 @@ Keep each pull request on one task or a tightly related task group.
 - [x] Mark hosts offline after missed heartbeat deadlines.
 - [x] Require both agent-owner authorization and host registration consent before cross-user routing.
 - [x] Add CI for install, typecheck, Postgres integration tests and build.
+- [x] Cover workspace audit downloads and credit retries with browser integration tests in CI.
 - [x] Add a TypeScript host transport with OS keychain token lookup.
 - [x] Port the agent runtime daemon to TypeScript.
 - [x] Store host tokens and agent-scoped provider secret values only in the OS keychain.
