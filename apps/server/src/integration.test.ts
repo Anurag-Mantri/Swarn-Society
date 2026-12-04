@@ -1,4 +1,4 @@
-import { workspaceSnapshotBranch, type TaskBidRequest, type TaskRun, type TaskRunRequest, type VoiceTokenRequest } from "@swarmroom/protocol";
+import { auditPageSchema, workspaceSnapshotBranch, type TaskBidRequest, type TaskRun, type TaskRunRequest, type VoiceTokenRequest } from "@swarmroom/protocol";
 import Fastify, { type InjectOptions } from "fastify";
 import cookiePlugin from "@fastify/cookie";
 import { randomBytes, randomUUID } from "node:crypto";
@@ -2272,12 +2272,17 @@ integration("Postgres-backed server routes", () => {
     const first = await inject({ url: `${audit}?limit=1`, headers });
     expect(first.statusCode).toBe(200);
     expect(first.headers["cache-control"]).toBe("no-store");
-    const page = first.json<{ events: { action: string }[]; nextCursor: string }>();
-    expect(page.events).toEqual([expect.objectContaining({ action: "credit.transferred" })]);
+    const page = auditPageSchema.parse(first.json());
+    expect(page.events).toHaveLength(1);
     expect(page.nextCursor).toBeTruthy();
     const next = await inject({ url: `${audit}?limit=1&after=${page.nextCursor}`, headers });
     expect(next.statusCode).toBe(200);
-    expect(next.json()).toMatchObject({ events: [expect.objectContaining({ action: "credit.issued" })], nextCursor: null });
+    const older = auditPageSchema.parse(next.json());
+    expect(older.events).toHaveLength(1);
+    expect(older.nextCursor).toBeNull();
+    const [newest, oldest] = [...page.events, ...older.events];
+    expect([newest!.action, oldest!.action].sort()).toEqual(["credit.issued", "credit.transferred"]);
+    expect(`${newest!.at}:${newest!.id}` > `${oldest!.at}:${oldest!.id}`).toBe(true);
     expect(first.body + next.body).not.toContain("Pilot allocation");
     const channel = await inject({
       method: "POST", url: `/api/servers/${serverId}/channels`, headers, payload: { name: "private", kind: "task" },

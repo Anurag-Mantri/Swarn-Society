@@ -206,7 +206,7 @@ Only a registered host connection can send adapter frames. Sessions are pinned t
 
 `GET /api/servers/:serverId/audit/export?limit=100&after=<cursor>` downloads a JSON page of task posting, assignment and resolution, extension registrations, and internal credit entries. The caller needs role and member management permissions. Task records also require read access to the source channel.
 
-The response includes `{serverId, events, nextCursor}` with newest events first. Each event contains an ID, timestamp, action, subject ID, and actor or channel ID where applicable. Pass `nextCursor` to retrieve older records. The export contains metadata only. Host task logs remain local to the daemon.
+The response includes `{serverId, events, nextCursor}` with newest events first. Each event contains an ID, timestamp, action, subject ID, and actor or channel ID where applicable. Pass `nextCursor` to retrieve older records. Workspace access settings follow each cursor and save the combined `{serverId, events}` document as JSON. The export contains metadata only. Host task logs remain local to the daemon.
 
 ## Scoped memory
 

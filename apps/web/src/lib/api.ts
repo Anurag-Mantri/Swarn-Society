@@ -1,3 +1,4 @@
+import { auditPageSchema } from '@swarmroom/protocol';
 import { taskRunSchema, taskRunListSchema } from '@swarmroom/protocol';
 import { workspaceAgentSchema, createdAgentSchema, agentHostSchema, assignedHostSchema, personalHostSchema, registeredHostSchema, rotatedHostSchema, revokedHostSchema } from '@swarmroom/protocol';
 import { workspaceAccessSchema, workspaceRoleSchema, workspaceMemberSchema, membershipResultSchema, channelRestrictionListSchema, channelRestrictionSchema } from '@swarmroom/protocol';
@@ -59,6 +60,13 @@ export const api = {
   workspaces: () => request(workspace.array(), '/api/servers'),
   workspaceAccess: (workspaceId: string) =>
     request(workspaceAccessSchema, `/api/servers/${encodeURIComponent(workspaceId)}/access`),
+  auditPage: async (workspaceId: string, after: string | null, signal: AbortSignal) => {
+    const params = new URLSearchParams({ limit: '500' });
+    if (after) params.set('after', after);
+    const page = await request(auditPageSchema, `/api/servers/${encodeURIComponent(workspaceId)}/audit/export?${params}`, { signal });
+    if (page.serverId !== workspaceId) throw new Error('The server returned an audit export for another workspace.');
+    return page;
+  },
   workspaceRoles: (workspaceId: string) =>
     request(workspaceRoleSchema.array(), `/api/servers/${encodeURIComponent(workspaceId)}/roles`),
   createRole: (workspaceId: string, name: string, permissions: number) =>
