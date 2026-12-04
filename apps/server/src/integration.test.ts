@@ -7,9 +7,10 @@ import { once } from "node:events";
 import { createServer } from "node:net";
 import { setTimeout as wait } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
+import { channel as diagnosticsChannel } from "node:diagnostics_channel";
 import WebSocket, { type RawData } from "ws";
 import { migrate } from "drizzle-orm/node-postgres/migrator";
-import { and, eq } from "drizzle-orm";
+import { and, eq, sql } from "drizzle-orm";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { app, expireStaleHosts, flushHostStatusUpdates } from "./index.js";
 import { config } from "./config.js";
@@ -18,7 +19,7 @@ import { agentHosts, agentUsage, agents, channels, hosts, memberRoles, members, 
 import { knowledgeEdges, knowledgeEdgeSources, knowledgeSources } from "./db/knowledge-schema.js";
 import { backfillKnowledgeGraph } from "./knowledge/backfill.js";
 import { rebuildKnowledgeGraph } from "./knowledge/rebuild.js";
-import { storeKnowledgeEvent } from "./knowledge/storage.js";
+import { recordKnowledgeEvent, storeKnowledgeEvent } from "./knowledge/storage.js";
 import { deactivateHost } from "./hosts/registration.js";
 import { openOidcProvider } from "./auth/oidc-client.js";
 import { workspaceOidcRoutes } from "./routes/oidc.js";
@@ -26,6 +27,8 @@ import { createMockOidcProvider } from "./test-support/oidc-provider.js";
 import { permissions } from "./permissions.js";
 import { hashSecret } from "./security.js";
 
+// The integration suite drives every scenario against one in-process API.
+vi.hoisted(() => vi.stubEnv("HTTP_RATE_LIMIT_PER_MINUTE", "1000"));
 const databaseUrl = process.env.TEST_DATABASE_URL;
 const integration = describe.skipIf(!databaseUrl);
 
@@ -105,6 +108,7 @@ integration("Postgres-backed server routes", () => {
     await app.close();
     await flushHostStatusUpdates();
     await pool.end();
+    vi.unstubAllEnvs();
   });
 
   afterEach(() => {
@@ -208,6 +212,7 @@ integration("Postgres-backed server routes", () => {
     expect((await grant(recipient!.id, privileged.json<{ id: string }>().id, delegated)).statusCode).toBe(403);
     expect((await grant(recipient!.id, undefined, delegated)).statusCode).toBe(403);
     expect((await grant(recipient!.id, ownerRole!.id, delegated)).statusCode).toBe(403);
+    expect((await grant(delegate!.id, ownerRole!.id, delegated)).statusCode).toBe(403);
     expect((await grant(recipient!.id, ownerRole!.id, owner)).statusCode).toBe(403);
 
     // Workspace ownership still follows the workspace record when an old row assigns Owner.
@@ -229,6 +234,22 @@ integration("Postgres-backed server routes", () => {
     expect((await revoke(recipient!.id, readerRoleId)).statusCode).toBe(204);
     const remaining = await inject({ url: `${workspace}/members`, headers: owner });
     expect(remaining.json()).toContainEqual({ id: recipient!.id, handle: "role-recipient", roleIds: [] });
+    const client = await pool.connect();
+    try {
+      await client.query("begin");
+      await client.query("update roles set permissions = $1 where id = $2", [permissions.readMessages, administer.json<{ id: string }>().id]);
+      const pending = Promise.resolve(createRole("After revocation", permissions.readMessages, delegated));
+      const { rows: [backend] } = await client.query<{ pid: number }>("select pg_backend_pid() as pid");
+      await vi.waitFor(async () => {
+        const waiting = await pool.query("select 1 from pg_stat_activity where $1 = any(pg_blocking_pids(pid))", [backend!.pid]);
+        expect(waiting.rowCount).toBeGreaterThan(0);
+      });
+      await client.query("commit");
+      expect((await pending).statusCode).toBe(403);
+    } finally {
+      await client.query("rollback");
+      client.release();
+    }
     expect((await revoke(delegate!.id, administer.json<{ id: string }>().id)).statusCode).toBe(204);
     expect((await grant(recipient!.id, readerRoleId, delegated)).statusCode).toBe(403);
   });
@@ -423,10 +444,10 @@ integration("Postgres-backed server routes", () => {
       method: "POST",
       url: `/api/servers/${server.id}/roles`,
       headers: { cookie },
-      payload: { name: "Reader", permissions: 1 },
+      payload: { name: "Participant", permissions: 7 },
     });
     expect(readerRoleResponse.statusCode).toBe(201);
-    const readerRole = readerRoleResponse.json<{ id: string }>();
+    const readerRole = readerRoleResponse.json<{ id: string; permissions: number }>();
     const addReader = await inject({
       method: "POST",
       url: `/api/servers/${server.id}/members`,
@@ -441,7 +462,7 @@ integration("Postgres-backed server routes", () => {
       channels: expect.arrayContaining([expect.objectContaining({ id: channel.id })]),
     });
     const readerContext = await inject({ url: `/api/servers/${server.id}/access`, headers: outsiderHeaders });
-    expect(readerContext.json()).toEqual({ permissions: permissions.readMessages, channels: [] });
+    expect(readerContext.json()).toEqual({ permissions: readerRole.permissions, channels: [] });
     const memberDirectory = `/api/servers/${server.id}/members`;
     expect((await inject({ url: memberDirectory, headers: outsiderHeaders })).statusCode).toBe(403);
     const memberList = await inject({ url: memberDirectory, headers: { cookie } });
@@ -524,6 +545,86 @@ integration("Postgres-backed server routes", () => {
       payload: { hostId: outsiderHost.id },
     });
     expect(allowHostResponse.statusCode).toBe(201);
+    const otherWorkspace = await inject({ method: "POST", url: "/api/servers", headers: { cookie },
+      payload: { name: "Other workspace" } });
+    const otherRole = await inject({ method: "POST", headers: { cookie },
+      url: `/api/servers/${otherWorkspace.json().id}/roles`, payload: { name: "Foreign", permissions: 7 } });
+    expect((await inject({ method: "PUT", url: `${restrictionsUrl}/${otherRole.json().id}`,
+      headers: { cookie }, payload: { denied: 1 } })).statusCode).toBe(404);
+
+    const ownerSocket = await app.injectWS("/ws");
+    const memberSocket = await app.injectWS("/ws");
+    const hostSocket = await app.injectWS("/ws");
+    const exchange = (socket: WebSocket, send: object, match: Record<string, unknown>) => {
+      const received = nextWebSocketFrame(socket, JSON.stringify(match), (value) =>
+        typeof value === "object" && value !== null &&
+        Object.entries(match).every(([key, expected]) => Reflect.get(value, key) === expected));
+      socket.send(JSON.stringify(send));
+      return received;
+    };
+    const restrict = async (denied: number) => {
+      expect((await inject({ method: "PUT", url: restrictionUrl, headers: { cookie }, payload: { denied } })).statusCode).toBe(200);
+    };
+    const tasks: string[] = [];
+    const broadcasts: string[] = [];
+    hostSocket.on("message", (raw: RawData) => {
+      const frame = JSON.parse(raw.toString());
+      if (frame.t === "task") tasks.push(frame.text);
+    });
+    memberSocket.on("message", (raw: RawData) => {
+      const frame = JSON.parse(raw.toString());
+      if (frame.t === "msg") broadcasts.push(frame.text);
+    });
+    try {
+      await exchange(ownerSocket, { t: "hello", session: sessionSecret }, { t: "init" });
+      await exchange(memberSocket, { t: "hello", session: outsiderSecret }, { t: "init" });
+      await exchange(hostSocket, { t: "host", token: outsiderHostResponse.json().token,
+        agents: ["shared-agent"], machine: "outsider host" }, { t: "host.registered" });
+      // Wait for the handler's final permission decision, including routing after broadcast.
+      const send = async (socket: WebSocket, text: string) => {
+        const diagnostics = diagnosticsChannel("swarmroom.websocket.frame_processed");
+        let done!: () => void;
+        const completed = new Promise<void>(resolve => { done = resolve; });
+        const listener = (type: unknown) => { if (type === "msg") done(); };
+        diagnostics.subscribe(listener);
+        try {
+          socket.send(JSON.stringify({ t: "msg", channelId: channel.id, text }));
+          await completed;
+        } finally {
+          diagnostics.unsubscribe(listener);
+        }
+      };
+      await restrict(2);
+      await send(memberSocket, "denied-send");
+      const deniedHistory = await inject({ url: historyUrl, headers: outsiderHeaders });
+      expect(deniedHistory.json<Array<{ body: string }>>().map(row => row.body)).not.toContain("denied-send");
+      await restrict(4);
+      await send(memberSocket, "@shared-agent denied-invoke");
+      const allowedHistory = await inject({ url: historyUrl, headers: outsiderHeaders });
+      expect(allowedHistory.json<Array<{ body: string }>>().map(row => row.body)).toContain("@shared-agent denied-invoke");
+      expect(tasks).toEqual([]);
+      await restrict(1);
+      await send(ownerSocket, "@shared-agent hidden");
+      expect(broadcasts).not.toContain("@shared-agent hidden");
+      await exchange(hostSocket, { t: "reply", channelId: channel.id, agent: "shared-agent", text: "denied-reply" },
+        { code: "unauthorized_reply" });
+      await exchange(hostSocket, { t: "agent.usage", channelId: channel.id, agent: "shared-agent",
+        requesterId: userId, tokensIn: 1, tokensOut: 1 }, { code: "unauthorized_usage" });
+      await restrict(0);
+      await send(ownerSocket, "@shared-agent visible");
+      await vi.waitFor(() => {
+        expect(tasks).toEqual(["@shared-agent visible"]);
+        expect(broadcasts).toContain("@shared-agent visible");
+      });
+      expect(broadcasts).not.toContain("@shared-agent hidden");
+      const history = await inject({ url: historyUrl, headers: outsiderHeaders });
+      expect(history.json<Array<{ body: string }>>().map(row => row.body)).not.toContain("denied-send");
+    } finally {
+      ownerSocket.terminate();
+      memberSocket.terminate();
+      hostSocket.terminate();
+    }
+
     const unauthorizedAllow = await inject({
       method: "POST",
       url: `/api/agents/${agent.id}/hosts`,
@@ -583,6 +684,9 @@ integration("Postgres-backed server routes", () => {
     });
     expect(agentResponse.statusCode).toBe(201);
 
+    const foreign = await inject({ method: "POST", url: "/api/servers", headers: { cookie }, payload: { name: "Foreign workspace" } });
+    expect((await inject({ method: "POST", url: `/api/servers/${foreign.json().id}/agents`, headers: { cookie },
+      payload: { name: "foreign-only" } })).statusCode).toBe(201);
     const hostResponse = await inject({
       method: "POST",
       url: "/api/hosts",
@@ -624,7 +728,7 @@ integration("Postgres-backed server routes", () => {
 
       const task = nextWebSocketFrame(hostSocket, "agent task", (frame) =>
         typeof frame === "object" && frame !== null && "t" in frame && frame.t === "task");
-      userSocket.send(JSON.stringify({ t: "msg", channelId: channel.id, text: "@routing-agent inspect this" }));
+      userSocket.send(JSON.stringify({ t: "msg", channelId: channel.id, text: "@routing-agent @routing-agent @foreign-only @unknown inspect this" }));
       expect(await task).toMatchObject({
         t: "task",
         channelId: channel.id,
@@ -697,6 +801,30 @@ integration("Postgres-backed server routes", () => {
       }));
       expect(await invalidThread).toMatchObject({ code: "invalid_thread" });
 
+      const expectInvalidRoot = async (socket: WebSocket, frame: object) => {
+        const rejected = nextWebSocketFrame(socket, "invalid thread root", (result) =>
+          typeof result === "object" && result !== null && "code" in result && result.code === "invalid_thread");
+        socket.send(JSON.stringify(frame));
+        await rejected;
+      };
+      await expectInvalidRoot(userSocket, { t: "msg", channelId: channel.id, threadId: randomUUID(), text: "missing" });
+      await expectInvalidRoot(hostSocket, { t: "reply", channelId: typedChannels[0]!.id,
+        agent: "routing-agent", threadId: root.id, text: "wrong channel" });
+
+      const legacyHost = (await app.inject({ method: "POST", url: "/api/hosts", headers: { cookie },
+        payload: { machine: "legacy" } })).json<{ id: string; token: string }>();
+      const legacy = await connectWebSocket(url);
+      hostSockets.push(legacy);
+      const legacyReady = nextWebSocketFrame(legacy, "legacy registration", value =>
+        typeof value === "object" && value !== null && "t" in value && value.t === "host.registered");
+      legacy.send(JSON.stringify({ t: "host", token: legacyHost.token, machine: "legacy", agents: ["routing-agent"] }));
+      await legacyReady;
+      await db.update(agentHosts).set({ priority: 0 }).where(eq(agentHosts.hostId, legacyHost.id));
+      const legacyTasks: string[] = [];
+      legacy.on("message", (raw: RawData) => {
+        const frame = JSON.parse(raw.toString());
+        if (frame.t === "task") legacyTasks.push(frame.text);
+      });
       const threadedTask = nextWebSocketFrame(hostSocket, "threaded task", (frame) =>
         typeof frame === "object" && frame !== null && "t" in frame && frame.t === "task");
       userSocket.send(JSON.stringify({
@@ -763,6 +891,13 @@ integration("Postgres-backed server routes", () => {
       expect(await sendAdapter(hostSocket, { ...snapshotFrame, sha256: "b".repeat(64) })).toMatchObject({ code: "adapter_conflict" });
       expect((await inject({ method: "DELETE", url: approvalUrl, headers: { cookie } })).statusCode).toBe(204);
       expect(await sendAdapter(hostSocket, resourceFrame)).toMatchObject({ code: "adapter_denied" });
+      const child = threadHistory.json<Array<{ id: string }>>()[0]!;
+      await expectInvalidRoot(userSocket, { t: "msg", channelId: channel.id, threadId: child.id, text: "nested" });
+      const preferred = nextWebSocketFrame(legacy, "top-level legacy routing", value =>
+        typeof value === "object" && value !== null && "t" in value && value.t === "task");
+      userSocket.send(JSON.stringify({ t: "msg", channelId: channel.id, text: "@routing-agent top level" }));
+      await preferred;
+      expect(legacyTasks).toEqual(["@routing-agent top level"]);
 
       const oldHostClosed = new Promise<number>((resolve) => {
         hostSocket.once("close", (code) => resolve(code));
@@ -803,18 +938,27 @@ integration("Postgres-backed server routes", () => {
     });
     expect(history.statusCode).toBe(200);
     const persistedMessages = history.json<Array<{ body: string; authorKind: string }>>();
-    expect(persistedMessages).toHaveLength(2);
+    expect(persistedMessages).toHaveLength(3);
     const messageSources = await db.select().from(knowledgeSources).where(and(
       eq(knowledgeSources.channelId, channel.id), eq(knowledgeSources.type, "message.posted"),
     ));
-    expect(messageSources).toHaveLength(4);
+    expect(messageSources).toHaveLength(5);
     expect(messageSources.map(({ event }) => event)).toEqual(expect.arrayContaining([
       expect.objectContaining({ author: { kind: "person", id: userId } }),
       expect.objectContaining({ author: expect.objectContaining({ kind: "agent" }) }),
     ]));
+    const root = history.json<Array<{ id: string; body: string }>>().find(row => row.body.includes("inspect this"));
+    const source = messageSources.find(row => row.sourceId === root?.id);
+    expect(source?.event).toMatchObject({ mentionedAgentIds: [agentResponse.json().id] });
+    expect(JSON.stringify(messageSources)).not.toContain("inspect this");
+    const evidence = await db.select({ relation: knowledgeEdges.relation }).from(knowledgeEdgeSources)
+      .innerJoin(knowledgeEdges, eq(knowledgeEdges.id, knowledgeEdgeSources.edgeId))
+      .where(eq(knowledgeEdgeSources.sourceId, source!.id));
+    expect(evidence.filter(edge => edge.relation === "mentioned_in")).toHaveLength(1);
     expect(JSON.stringify(messageSources)).not.toContain("follow up");
+
     expect(persistedMessages).toEqual(expect.arrayContaining([
-      expect.objectContaining({ authorKind: "user", body: "@routing-agent inspect this" }),
+      expect.objectContaining({ authorKind: "user", body: "@routing-agent @routing-agent @foreign-only @unknown inspect this" }),
       expect.objectContaining({ authorKind: "agent", body: "completed" }),
     ]));
   }, 30_000);
@@ -927,6 +1071,65 @@ integration("Postgres-backed server routes", () => {
     });
     expect((await inject({ url: `${url}/metrics?days=15`, headers })).statusCode).toBe(400);
     expect((await inject({ url: `${url}/metrics` })).statusCode).toBe(401);
+  }, 30_000);
+
+  it.each([
+    ["shared intent", "bid"], ["shared agent", "bid"],
+    ["shared intent", "claim"], ["shared agent", "claim"],
+  ] as const)("serializes concurrent assignments with a %s through %s", async (boundary, method) => {
+    const headers = { cookie: `session=${sessionSecret}` };
+    const post = async (url: string, payload: object) => {
+      const response = await app.inject({ method: "POST", url, headers, payload });
+      expect(response.statusCode).toBe(201);
+      return response.json<{ id: string }>().id;
+    };
+    const workspace = await post("/api/servers", { name: boundary });
+    const base = `/api/servers/${workspace}`;
+    const channel = await post(base + "/channels", { name: "queue", kind: "task" });
+    const agent = await post(base + "/agents", { name: "reviewer" });
+    const secondChannel = boundary === "shared agent" ? await post(base + "/channels", { name: "other", kind: "task" }) : channel;
+    const secondAgent = boundary === "shared intent" ? await post(base + "/agents", { name: "writer" }) : agent;
+    const attempts = [];
+    for (const [index, target] of [{ channel, agent }, { channel: secondChannel, agent: secondAgent }].entries()) {
+      const list = `/api/channels/${target.channel}/tasks`;
+      const task = await post(list, { title: "Review " + index, intent: index ? "release   REVIEW" : "Release review" });
+      const bids = `${list}/${task}/bids`;
+      const bid = await post(bids, { agentId: target.agent, plan: "Review changes", deliverable: "Report" });
+      attempts.push({ list, task, bid, bids, agent: target.agent });
+    }
+
+    // Hold both task rows until PostgreSQL confirms the two HTTP requests overlap.
+    const guard = await pool.connect();
+    let assignments;
+    try {
+      await guard.query("BEGIN");
+      await guard.query("SELECT id FROM task_posts WHERE id = ANY($1::uuid[]) FOR UPDATE", [attempts.map(a => a.task)]);
+      assignments = Promise.all(attempts.map(a => method === "bid"
+        ? app.inject({ method: "POST", headers, url: `${a.bids}/${a.bid}/approve` })
+        : app.inject({ method: "POST", headers, url: `${a.list}/${a.task}/claim`, payload: { agentId: a.agent } })));
+      await vi.waitFor(async () => {
+        const blocked = await pool.query("SELECT count(*) FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock'");
+        expect(Number(blocked.rows[0].count)).toBeGreaterThanOrEqual(2);
+      }, { timeout: 5000 });
+    } finally {
+      await guard.query("ROLLBACK");
+      guard.release();
+    }
+    const responses = await assignments;
+    expect(responses.map(response => response.statusCode).sort()).toEqual([200, 409]);
+    for (const [index, attempt] of attempts.entries()) {
+      const won = responses[index]?.statusCode === 200;
+      if (!won) expect(responses[index]?.json().error).toContain(boundary === "shared agent" ? "active task" : "this intent");
+      const approved = won && method === "bid";
+      const tasks = (await app.inject({ url: attempt.list, headers })).json<Array<{ id: string }>>();
+      expect(tasks.find(task => task.id === attempt.task)).toMatchObject({
+        claimedByAgentId: won ? attempt.agent : null, claimedAt: won ? expect.any(String) : null,
+      });
+      const bids = await app.inject({ url: attempt.bids, headers });
+      expect(bids.json()).toEqual([expect.objectContaining({
+        id: attempt.bid, approvedBy: approved ? userId : null, approvedAt: approved ? expect.any(String) : null,
+      })]);
+    }
   }, 30_000);
 
   it("requires the task author to approve a teammate's proposed contract", async () => {
@@ -1169,17 +1372,22 @@ integration("Postgres-backed server routes", () => {
       method: "POST", url: `/api/servers/${serverId}/channels`, headers, payload: { name: "history", kind: "task" },
     });
     const { id: channelId } = channel.json<{ id: string }>();
+    const [claimant] = await db.insert(users).values({ githubId: "legacy-claimant", handle: "claimant" }).returning();
     const [agent] = await db.insert(agents).values({
-      serverId, ownerId: userId, name: "Renamed agent", role: "Review",
+      serverId, ownerId: claimant!.id, name: "Renamed agent", role: "Review",
     }).returning();
     const [historicalTask] = await db.insert(taskPosts).values({
       channelId, createdBy: userId, title: "Sensitive title", intent: "sensitive intent",
       claimedByAgentId: agent!.id, claimedAt: new Date(), resolution: "done",
       resolvedAt: new Date(), resolvedBy: userId, result: "Sensitive result",
     }).returning();
-    await inject({
+    const liveTask = await inject({
       method: "POST", url: `/api/channels/${channelId}/tasks`, headers, payload: { title: "Live task" },
     });
+    const liveAgent = await inject({ method: "POST", url: `/api/servers/${serverId}/agents`,
+      headers, payload: { name: "live-reviewer" } });
+    expect((await inject({ method: "POST", url: `/api/channels/${channelId}/tasks/${liveTask.json().id}/claim`,
+      headers, payload: { agentId: liveAgent.json().id } })).statusCode).toBe(200);
     const [legacy] = await db.insert(messages).values({
       channelId, authorKind: "agent", authorId: "Old agent name", body: "Sensitive message",
     }).returning();
@@ -1199,13 +1407,60 @@ integration("Postgres-backed server routes", () => {
     await expect(backfillKnowledgeGraph(serverId.toUpperCase())).resolves.toEqual({ messagesImported: 251, taskEventsImported: 3 });
     await expect(backfillKnowledgeGraph(serverId)).resolves.toEqual({ messagesImported: 0, taskEventsImported: 0 });
     const sources = await db.select().from(knowledgeSources).where(eq(knowledgeSources.serverId, serverId));
-    expect(sources).toHaveLength(255);
+    expect(sources).toHaveLength(256);
+    const historical = sources.find(row => row.type === "task.assigned" && row.sourceId === historicalTask!.id)!;
+    expect(historical.event).not.toHaveProperty("assignedBy");
+    expect(sources.find(row => row.type === "task.assigned" && row.sourceId === liveTask.json().id)?.event)
+      .toMatchObject({ assignedBy: userId, agentId: liveAgent.json().id });
+    const facts = await db.select({ relation: knowledgeEdges.relation }).from(knowledgeEdgeSources)
+      .innerJoin(knowledgeEdges, eq(knowledgeEdges.id, knowledgeEdgeSources.edgeId)).where(eq(knowledgeEdgeSources.sourceId, historical.id));
+    expect(facts).toContainEqual({ relation: "assigned_to" });
+    expect(facts).not.toContainEqual({ relation: "assigned_by" });
     expect(sources.filter(({ sourceId }) => sourceId === historicalTask!.id).map(({ type }) => type).sort())
       .toEqual(["task.assigned", "task.completed", "task.posted"]);
     expect(sources.find(({ sourceId }) => sourceId === legacy!.id)?.event).not.toHaveProperty("author");
     expect(JSON.stringify(sources)).not.toContain("Sensitive");
     expect(await db.select().from(knowledgeSources).where(eq(knowledgeSources.serverId, otherId))).toHaveLength(0);
   }, 30_000);
+  it("waits for a live graph writer and rolls back repairs on a later invalid source", async () => {
+    const headers = { cookie: `session=${sessionSecret}` };
+    const workspace = await inject({ method: "POST", url: "/api/servers", headers, payload: { name: "Repair ordering" } });
+    const serverId: string = workspace.json().id;
+    const event = { type: "file.changed", serverId, sourceId: randomUUID(), fileId: randomUUID(),
+      actor: { kind: "person", id: userId }, occurredAt: new Date().toISOString() } as const;
+    await storeKnowledgeEvent(event);
+    let rebuild: ReturnType<typeof rebuildKnowledgeGraph> | undefined;
+    const live = await db.transaction(async tx => {
+      const inserted = await recordKnowledgeEvent(tx, { ...event, fileId: randomUUID(), sourceId: randomUUID() });
+      const { rows: [writer] } = await tx.execute<{ pid: number }>(sql`select pg_backend_pid() as pid`);
+      rebuild = rebuildKnowledgeGraph(serverId);
+      await vi.waitFor(async () => {
+        const blocked = await pool.query(
+          "select 1 from pg_stat_activity where wait_event = 'advisory' and $1 = any(pg_blocking_pids(pid))", [writer!.pid]);
+        expect(blocked.rowCount).toBe(1);
+      });
+      return inserted;
+    });
+    expect(await rebuild).toEqual({ sourcesReplayed: 2 });
+    const snapshot = async () => {
+      const tables = ["knowledge_sources", "knowledge_nodes", "knowledge_edges", "knowledge_node_sources", "knowledge_edge_sources"];
+      return Promise.all(tables.map(async table => (await pool.query(
+        `select to_jsonb(t) as value from ${table} t where server_id = $1 order by to_jsonb(t)`, [serverId])).rows));
+    };
+    const intact = await snapshot();
+    for (const rows of intact) expect(rows.length).toBeGreaterThan(0);
+    expect(intact[0]?.some(row => row.value.id === live.sourceId)).toBe(true);
+    for (const evidence of intact.slice(3)) expect(evidence.some(row => row.value.source_id === live.sourceId)).toBe(true);
+
+    const sources = await db.select().from(knowledgeSources).where(eq(knowledgeSources.serverId, serverId)).orderBy(knowledgeSources.id);
+    await db.delete(knowledgeEdgeSources).where(eq(knowledgeEdgeSources.sourceId, sources[0]!.id));
+    // First source will restore its missing links before the second source fails its identity check.
+    await db.update(knowledgeSources).set({ event: { ...event, sourceId: "inconsistent" } })
+      .where(eq(knowledgeSources.id, sources[1]!.id));
+    const before = await snapshot();
+    await expect(rebuildKnowledgeGraph(serverId)).rejects.toThrow("metadata check");
+    expect(await snapshot()).toEqual(before);
+  });
 
   it("accepts scoped GitHub receipts from the workspace owner and records the reporter", async () => {
     const headers = { cookie: `session=${sessionSecret}` };
@@ -1541,7 +1796,7 @@ integration("Postgres-backed server routes", () => {
       socket.terminate();
       unrelated.terminate();
     }
-  });
+  }, 15_000);
 
   it("signs in workspace members with verified OIDC identity, PKCE, and an independent account", async () => {
     const headers = { cookie: `session=${sessionSecret}` };
@@ -1575,9 +1830,9 @@ integration("Postgres-backed server routes", () => {
       const cookie = response.cookies.find(({ name }) => name === "sso_pending")!.value;
       return { authorization, redirect, cookie };
     };
-    const finish = async (group = "engineering", invalidSignature = false) => {
+    const finish = async (group = "engineering", invalidSignature = false, claims: Parameters<typeof provider.authorize>[3] = {}) => {
       const attempt = await begin();
-      const code = provider.authorize(attempt.authorization, group, invalidSignature);
+      const code = provider.authorize(attempt.authorization, group, invalidSignature, claims);
       attempt.redirect.searchParams.set("code", code);
       attempt.redirect.searchParams.set("state", attempt.authorization.searchParams.get("state")!);
       const request = { url: `${attempt.redirect.pathname}${attempt.redirect.search}`, headers: { cookie: `sso_pending=${attempt.cookie}` } };
@@ -1595,6 +1850,26 @@ integration("Postgres-backed server routes", () => {
       expect(invalid.statusCode).toBe(400);
       expect(provider.requests()).toBe(0);
       const failedPath = `/?sso=${serverId}&ssoError=1`;
+      const pendingCookie = { cookie: `sso_pending=${tampered.cookie}` };
+      const callbackQuery = `?code=unused&state=${originalState}`;
+      const wrongState = await idp.inject({ url: tampered.redirect.pathname + "?code=unused&state=" + randomUUID(), headers: pendingCookie });
+      expect(wrongState.headers.location).toBe(failedPath);
+      const crossWorkspace = await idp.inject({ url: `/auth/sso/${otherId}/callback${callbackQuery}`, headers: pendingCookie });
+      expect(crossWorkspace.statusCode).toBe(400);
+      const clock = vi.spyOn(Date, "now").mockReturnValue(Date.now() + 11 * 60_000);
+      try {
+        const expired = await idp.inject({ url: tampered.redirect.pathname + callbackQuery, headers: pendingCookie });
+        expect(expired.statusCode).toBe(400);
+      } finally {
+        clock.mockRestore();
+      }
+      expect(provider.requests()).toBe(0);
+      for (const claims of [{ nonce: randomUUID() }, { iss: "https://other.example.test" },
+        { aud: "another-client" }, { exp: Math.floor(Date.now() / 1000) - 600 }]) {
+        const { response } = await finish("engineering", false, claims);
+        expect(response.headers.location).toBe(failedPath);
+        expect(response.cookies.some(({ name }) => name === "session")).toBe(false);
+      }
       expect((await finish("other-group")).response.headers.location).toBe(failedPath);
       expect((await finish("engineering", true)).response.headers.location).toBe(failedPath);
       expect(await db.select().from(oidcIdentities).where(eq(oidcIdentities.issuer, provider.issuer))).toHaveLength(0);
@@ -1920,6 +2195,24 @@ integration("Postgres-backed server routes", () => {
         t: "task.run.response", requestId: nextFrame.requestId, result: { status: "succeeded", output: "Late result." },
       }));
       expect((await list())[0]).toMatchObject({ id: second.id, status: "cancelled", output: null });
+      const [registration] = await db.select().from(hosts).where(eq(hosts.tokenHash, hashSecret(token)));
+      for (const change of ["disabled", "replaced", "revoked"] as const) {
+        const request = awaitRequest();
+        const response = await start();
+        expect(response.statusCode).toBe(202);
+        const dispatch = await request as TaskRunRequest;
+        if (change === "disabled") {
+          await db.update(agentHosts).set({ enabled: false }).where(eq(agentHosts.hostId, registration!.id));
+        } else {
+          await db.update(hosts).set(change === "replaced" ? { connectionId: randomUUID() } : { status: "revoked" })
+            .where(eq(hosts.id, registration!.id));
+        }
+        socket.send(JSON.stringify({ t: "task.run.response", requestId: dispatch.requestId,
+          result: { status: "succeeded", output: "Obsolete result" } }));
+        await vi.waitFor(async () => expect((await list())[0]).toMatchObject({ id: dispatch.runId, status: "failed", output: null }));
+        await db.update(agentHosts).set({ enabled: true }).where(eq(agentHosts.hostId, registration!.id));
+        await db.update(hosts).set({ connectionId: registration!.connectionId, status: "online" }).where(eq(hosts.id, registration!.id));
+      }
       expect((await resolve()).statusCode).toBe(200);
     } finally {
       socket.terminate();
@@ -2126,7 +2419,7 @@ integration("Postgres-backed server routes", () => {
     const teammateHeaders = { cookie: `session=${secret}` };
     const role = await inject({
       method: "POST", url: `/api/servers/${serverId}/roles`, headers,
-      payload: { name: "Memory reader", permissions: permissions.readMessages },
+      payload: { name: "Memory writer", permissions: permissions.readMessages | permissions.sendMessages },
     });
     const { id: roleId } = role.json<{ id: string }>();
     expect((await inject({
@@ -2152,6 +2445,20 @@ integration("Postgres-backed server routes", () => {
     expect((await inject({ method: "DELETE", url: notePath, headers: teammateHeaders })).statusCode).toBe(404);
     expect((await inject({ method: "DELETE", url: notePath, headers })).statusCode).toBe(204);
     expect((await inject({ url: `${url}?scope=workspace`, headers })).json()).toEqual([]);
+    const restrict = (denied: number) => inject({ method: "PUT", url: `/api/channels/${channelId}/role-restrictions/${roleId}`,
+      headers, payload: { denied } });
+    expect((await restrict(0)).statusCode).toBe(200);
+    for (const scope of ["channel", "workspace"]) {
+      const saved = await inject({ method: "POST", url, headers: teammateHeaders,
+        payload: { scope, ...(scope === "channel" && { targetId: channelId }), body: "Retained note" } });
+      expect(saved.statusCode).toBe(201);
+      if (scope === "channel") expect((await restrict(permissions.sendMessages)).statusCode).toBe(200);
+      else await db.delete(members).where(and(eq(members.serverId, serverId), eq(members.userId, teammate.id)));
+      expect((await inject({ method: "DELETE", url: `${url}/${saved.json().id}`, headers: teammateHeaders })).statusCode).toBe(403);
+      const search = scope === "channel" ? `scope=channel&targetId=${channelId}` : "scope=workspace";
+      const retained = await inject({ url: `${url}?${search}`, headers });
+      expect(retained.json()).toContainEqual(expect.objectContaining({ id: saved.json().id }));
+    }
   }, 30_000);
 
   it("rotates host tokens and expires hosts that miss heartbeats", async () => {

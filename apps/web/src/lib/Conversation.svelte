@@ -11,7 +11,7 @@
       openThread?: (message: Message) => void;
       close?: () => void;
       send: (text: string) => boolean;
-      onLatestVisible?: (message: Message) => void;
+      onLatestVisible?: (message?: Message) => void;
     } = $props();
 
   let draft = $state('');
@@ -24,6 +24,8 @@
     const latest = messages.at(-1);
     if (latest && scroller && scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight <= 2) {
       onLatestVisible?.(latest);
+    } else {
+      onLatestVisible?.();
     }
   }
 
