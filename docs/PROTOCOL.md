@@ -4,6 +4,9 @@ JSON over WebSocket at `/ws`. Every message has a `t` field naming its type. All
 
 Connection roles are decided by the first message: `hello` makes a **user** connection, `host` makes a **host** connection.
 
+## Control-plane health probes
+
+`GET /live` returns HTTP 200 with `{ok: true}` after Fastify starts serving requests. `GET /health` checks PostgreSQL using a dedicated pool with at most one connection. It returns HTTP 200 with `{ok: true}` on success or HTTP 503 with `{ok: false}` on failure. Connection acquisition and query execution each have a one-second deadline. Both probes are exempt from the application rate limit and require no session. Concurrent readiness probes share one check. A timed-out database connection is discarded so a later probe can reconnect.
 
 ## Workspace access settings
 

@@ -12,6 +12,9 @@ import { channelKindSchema } from "./channel-kind.js";
 export { channelKindSchema };
 export type { ChannelKind } from "./channel-kind.js";
 
+export const healthResponseSchema = z.object({ ok: z.boolean() }).strict();
+export type HealthResponse = z.infer<typeof healthResponseSchema>;
+
 export const createChannelSchema = z.object({
   name: z.string().trim().min(1),
   kind: channelKindSchema.default("text"),

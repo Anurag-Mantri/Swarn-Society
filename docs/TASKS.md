@@ -95,4 +95,5 @@ Keep each pull request on one task or a tightly related task group.
 - [x] View workspace credit balances and recent entries in the web client.
 - [x] Issue and transfer internal credits from the web client.
 - [x] Add a [free and paid infrastructure guide](INFRASTRUCTURE.md).
+- [x] Expose separate process liveness and bounded PostgreSQL readiness probes.
 - [ ] Do not implement real-money transfers or a plugin marketplace first.

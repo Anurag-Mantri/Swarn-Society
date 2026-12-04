@@ -2,6 +2,10 @@ import { app, expireStaleHosts, flushHostStatusUpdates } from "./index.js";
 import { config } from "./config.js";
 import { pool } from "./db/index.js";
 
+pool.on("error", () => {
+  app.log.warn("PostgreSQL closed an idle connection");
+});
+
 const livenessTimer = setInterval(() => {
   void expireStaleHosts().catch((error: unknown) => {
     app.log.error({ error }, "Could not expire stale hosts");
