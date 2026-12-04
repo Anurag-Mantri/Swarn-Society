@@ -1,5 +1,5 @@
 import { and, eq } from "drizzle-orm";
-import { serverPermissionMask } from "../channel-access.js";
+import { lockGrantPermissions } from "../channel-access.js";
 import { db } from "../db/index.js";
 import { memberRoles, members, roles, servers, users } from "../db/schema.js";
 import { includesPermission, permissions } from "../permissions.js";
@@ -17,7 +17,7 @@ async function lockWorkspace(transaction: Transaction, serverId: string) {
 export function createWorkspaceRole({ serverId, actorId }: Scope, input: { name: string; permissions: number }) {
   return db.transaction(async (transaction) => {
     const workspace = await lockWorkspace(transaction, serverId);
-    const grants = workspace && await serverPermissionMask(serverId, actorId, transaction);
+    const grants = workspace && await lockGrantPermissions(transaction, serverId, actorId);
     if (grants == null || !includesPermission(grants, permissions.manageRoles)) {
       return { status: 403, error: "Not allowed to manage server roles" } as const;
     }
@@ -33,7 +33,7 @@ export function createWorkspaceRole({ serverId, actorId }: Scope, input: { name:
 export function grantWorkspaceRole({ serverId, actorId }: Scope, input: { userId: string; roleId?: string }) {
   return db.transaction(async (transaction) => {
     const workspace = await lockWorkspace(transaction, serverId);
-    const grants = workspace && await serverPermissionMask(serverId, actorId, transaction);
+    const grants = workspace && await lockGrantPermissions(transaction, serverId, actorId);
     if (grants == null || !includesPermission(grants, permissions.manageMembers)) {
       return { status: 403, error: "Not allowed to manage server members" } as const;
     }
@@ -42,13 +42,13 @@ export function grantWorkspaceRole({ serverId, actorId }: Scope, input: { userId
     }
     const [role] = await transaction.select().from(roles).where(and(
       eq(roles.serverId, serverId), input.roleId ? eq(roles.id, input.roleId) : eq(roles.name, "Member"),
-    )).limit(1);
+    )).limit(1).for("share");
     if (!role) return { status: 404, error: "Role not found" } as const;
     if (role.name === "Owner" || !includesPermission(grants, role.permissions)) {
       return { status: 403, error: "Choose an assignable role whose permissions you hold in this workspace." } as const;
     }
     const [recipient] = await transaction.select({ id: users.id }).from(users)
-      .where(eq(users.id, input.userId)).limit(1);
+      .where(eq(users.id, input.userId)).limit(1).for("key share");
     if (!recipient) return { status: 404, error: "User not found" } as const;
 
     await transaction.insert(members).values({ serverId, userId: recipient.id }).onConflictDoNothing();
@@ -64,7 +64,7 @@ export function revokeWorkspaceRole({ serverId, actorId }: Scope, input: { userI
       return { status: 403, error: "Only the workspace owner can revoke role grants." } as const;
     }
     const [role] = await transaction.select({ name: roles.name }).from(roles)
-      .where(and(eq(roles.serverId, serverId), eq(roles.id, input.roleId))).limit(1);
+      .where(and(eq(roles.serverId, serverId), eq(roles.id, input.roleId))).limit(1).for("share");
     if (!role) return { status: 404, error: "Role not found" } as const;
     if (role.name === "Owner") {
       return { status: 403, error: "The workspace owner role is reserved." } as const;
