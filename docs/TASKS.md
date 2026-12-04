@@ -96,4 +96,5 @@ Keep each pull request on one task or a tightly related task group.
 - [x] Issue and transfer internal credits from the web client.
 - [x] Add a [free and paid infrastructure guide](INFRASTRUCTURE.md).
 - [x] Expose separate process liveness and bounded PostgreSQL readiness probes.
+- [x] Close control-plane connections cleanly on SIGINT and SIGTERM.
 - [ ] Do not implement real-money transfers or a plugin marketplace first.
