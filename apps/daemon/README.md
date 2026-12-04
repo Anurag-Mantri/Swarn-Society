@@ -1,5 +1,8 @@
 # Host daemon
 
+Open **Agents** in the workspace to create agent definitions, register your host, and manage host priorities. Use the token shown when you register or rotate a host to configure the daemon for that control plane.
+
+
 The TypeScript host transport connects to the control plane, validates server frames, sends heartbeats, and routes tasks through `SandboxRunner`. Until a sandbox backend is configured, tasks fail closed and are not executed.
 
 Copy `.env.example` values into the daemon environment. Use `wss://` for remote control planes; plain `ws://` is accepted only for localhost development.

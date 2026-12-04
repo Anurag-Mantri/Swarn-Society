@@ -11,6 +11,14 @@ Connection roles are decided by the first message: `hello` makes a **user** conn
 
 `GET /api/servers/:serverId/members` returns each member's ID, handle, and assigned role IDs. It requires member management permission. The client uses the existing role, member grant, and channel restriction endpoints for edits.
 
+## Agents and hosts
+
+`GET /api/servers/:serverId/agents` lists visible agent definitions and their connected host counts. A connected host needs an enabled assignment, workspace membership, and the agent in its current registration.
+
+`GET /api/agents/:agentId/hosts` returns eligible host IDs, machine labels, assignment priorities, and readiness. Workspace agent managers can see eligible workspace hosts. Other agent owners can see their own eligible hosts. The owner-only personal host list is `GET /api/hosts`.
+
+The client uses the existing agent creation, host registration, host authorization, token rotation, and revocation routes. Directory IDs are UUIDs, priorities range from 0 to 10,000, and host status is online, offline or revoked. Registration and rotation responses carry a one-time host token and are marked `no-store`.
+
 ## Workspace SSO
 
 `GET /auth/sso/:serverId` starts an authorization-code exchange for a configured workspace. `GET /auth/sso/:serverId/callback` consumes the provider response and starts an eight-hour session. Clients can link to `/?sso=<workspace-uuid>` to show the workspace sign-in button. A successful callback redirects to `/?workspace=<workspace-uuid>`.

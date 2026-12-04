@@ -181,3 +181,4 @@ export type { TaskBidCandidate, TaskBidRequest, TaskBidResponse } from "./agent-
 export { containsKnownSecret } from "./secret-patterns.js";
 export { workspaceAccountIdSchema, workspacePermissions, workspaceAccessSchema, workspaceRoleSchema, workspaceMemberSchema, membershipResultSchema } from "./workspace-access.js";
 export type { WorkspaceAccess, WorkspaceMember, WorkspaceRole, ChannelRestriction } from "./workspace-access.js";
+export * from "./agent-directory.js";

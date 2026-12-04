@@ -1,3 +1,4 @@
+import { workspaceAgentSchema, createdAgentSchema, agentHostSchema, assignedHostSchema, personalHostSchema, registeredHostSchema, rotatedHostSchema, revokedHostSchema } from '@swarmroom/protocol';
 import { workspaceAccessSchema, workspaceRoleSchema, workspaceMemberSchema, membershipResultSchema, channelRestrictionListSchema, channelRestrictionSchema } from '@swarmroom/protocol';
 import { taskBidCandidatesSchema, agentBidResultSchema } from '@swarmroom/protocol';
 import { channelUnreadSchema, channelReadAckSchema } from '@swarmroom/protocol';
@@ -78,6 +79,18 @@ export const api = {
     request(channelUnreadSchema.array(), `/api/servers/${encodeURIComponent(serverId)}/unread`),
   markChannelRead: (channelId: string, messageId: string) =>
     post(channelReadAckSchema, `/api/channels/${encodeURIComponent(channelId)}/read`, { messageId }),
+  workspaceAgents: (workspaceId: string) =>
+    request(workspaceAgentSchema.array(), `/api/servers/${encodeURIComponent(workspaceId)}/agents`),
+  createAgent: (workspaceId: string, name: string, role: string) =>
+    post(createdAgentSchema, `/api/servers/${encodeURIComponent(workspaceId)}/agents`, { name, role }),
+  agentHosts: (agentId: string) =>
+    request(agentHostSchema.array(), `/api/agents/${encodeURIComponent(agentId)}/hosts`),
+  authorizeAgentHost: (agentId: string, hostId: string, priority: number) =>
+    post(assignedHostSchema, `/api/agents/${encodeURIComponent(agentId)}/hosts`, { hostId, priority }),
+  personalHosts: () => request(personalHostSchema.array(), '/api/hosts'),
+  registerHost: (machine: string) => post(registeredHostSchema, '/api/hosts', { machine }),
+  rotateHost: (hostId: string) => post(rotatedHostSchema, `/api/hosts/${encodeURIComponent(hostId)}/rotate`),
+  revokeHost: (hostId: string) => request(revokedHostSchema, `/api/hosts/${encodeURIComponent(hostId)}`, { method: 'DELETE' }),
   messages: (channelId: string, threadId?: string) => request(message.array(),
     `/api/channels/${encodeURIComponent(channelId)}/messages${threadId ? `?threadId=${encodeURIComponent(threadId)}` : ''}`
   ),

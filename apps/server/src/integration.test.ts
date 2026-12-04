@@ -2022,12 +2022,24 @@ integration("Postgres-backed server routes", () => {
       expect(current?.status).toBe("online");
       expect(current?.connectionId).not.toBe(oldRegistration?.connectionId);
       expect(await prompt(primarySocket, "@scout use the preferred host")).toMatchObject({ agent: "scout" });
+      const directory = await inject({ url: `/api/servers/${serverId}/agents`, headers });
+      expect(directory.statusCode).toBe(200);
+      expect(directory.json()).toEqual([expect.objectContaining({ id: agent!.id, connectedHosts: 2 })]);
+      const assignments = await inject({ url: `/api/agents/${agent!.id}/hosts`, headers });
+      expect(assignments.statusCode).toBe(200);
+      expect(assignments.json()).toEqual(expect.arrayContaining([
+        expect.objectContaining({ id: primary!.id, priority: 10, ready: true }),
+        expect.objectContaining({ id: fallback!.id, priority: 100, ready: true }),
+      ]));
+      expect(assignments.body).not.toContain("tokenHash");
       const expiry = new Date(Date.now() + config.hostHeartbeatTimeoutMs + 5_000);
       await db.update(hosts).set({ lastSeenAt: expiry }).where(eq(hosts.id, fallback!.id));
       const expired = new Promise<number>((resolve) => primarySocket!.once("close", resolve));
       expect(await expireStaleHosts(expiry)).toContain(primary!.id);
       await expect(expired).resolves.toBe(4001);
       expect(await prompt(fallbackSocket, "@scout use the remaining host")).toMatchObject({ agent: "scout" });
+      const afterExpiry = await inject({ url: `/api/servers/${serverId}/agents`, headers });
+      expect(afterExpiry.json()).toEqual([expect.objectContaining({ id: agent!.id, connectedHosts: 1 })]);
       expect(observed).toEqual([first, "@scout use the remaining host"]);
     } finally {
       requester.terminate();
