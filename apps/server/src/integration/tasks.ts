@@ -2,7 +2,7 @@ import { type TaskBidRequest, type TaskRun, type TaskRunRequest } from "@swarmro
 import { eq } from "drizzle-orm";
 import { randomBytes, randomUUID } from "node:crypto";
 import { expect, it, vi } from "vitest";
-import { db } from "../db/index.js";
+import { db, pool } from "../db/index.js";
 import { knowledgeSources } from "../db/knowledge-schema.js";
 import { agents, hosts, sessions, taskPosts, users } from "../db/schema.js";
 import { app } from "../index.js";
@@ -304,6 +304,7 @@ export function registerTaskScenarios(fixture: ScenarioFixture) {
   });
 
   it("limits delegated task depth and keeps the parent boundary inside the task channel", async () => {
+    const { userId } = fixture;
     const headers = { cookie: `session=${sessionSecret}` };
     const workspace = await inject({
       method: "POST", url: "/api/servers", headers, payload: { name: "Delegation workspace" },
@@ -504,10 +505,88 @@ export function registerTaskScenarios(fixture: ScenarioFixture) {
       socket.send(JSON.stringify({
         t: "task.run.response", requestId: nextFrame.requestId, result: { status: "succeeded", output: "Late result." },
       }));
-      expect((await list()).find(({ id }) => id === second.id)).toMatchObject({ status: "cancelled", output: null });
+      expect((await list())[0]).toMatchObject({ id: second.id, status: "cancelled", output: null });
+      const [registration] = await db.select().from(hosts).where(eq(hosts.tokenHash, hashSecret(token)));
+      for (const change of ["disabled", "replaced", "revoked"] as const) {
+        const request = awaitRequest();
+        const response = await start();
+        expect(response.statusCode).toBe(202);
+        const dispatch = await request as TaskRunRequest;
+        if (change === "disabled") {
+          await db.update(agentHosts).set({ enabled: false }).where(eq(agentHosts.hostId, registration!.id));
+        } else {
+          await db.update(hosts).set(change === "replaced" ? { connectionId: randomUUID() } : { status: "revoked" })
+            .where(eq(hosts.id, registration!.id));
+        }
+        socket.send(JSON.stringify({ t: "task.run.response", requestId: dispatch.requestId,
+          result: { status: "succeeded", output: "Obsolete result" } }));
+        await vi.waitFor(async () => expect((await list())[0]).toMatchObject({ id: dispatch.runId, status: "failed", output: null }));
+        await db.update(agentHosts).set({ enabled: true }).where(eq(agentHosts.hostId, registration!.id));
+        await db.update(hosts).set({ connectionId: registration!.connectionId, status: "online" }).where(eq(hosts.id, registration!.id));
+      }
       expect((await resolve()).statusCode).toBe(200);
     } finally {
       socket.terminate();
+    }
+  }, 30_000);
+
+  it.each([
+    ["shared intent", "bid"], ["shared agent", "bid"],
+    ["shared intent", "claim"], ["shared agent", "claim"],
+  ] as const)("serializes concurrent assignments with a %s through %s", async (boundary, method) => {
+    const { userId } = fixture;
+    const headers = { cookie: `session=${sessionSecret}` };
+    const post = async (url: string, payload: object) => {
+      const response = await app.inject({ method: "POST", url, headers, payload });
+      expect(response.statusCode).toBe(201);
+      return response.json<{ id: string }>().id;
+    };
+    const workspace = await post("/api/servers", { name: boundary });
+    const base = `/api/servers/${workspace}`;
+    const channel = await post(base + "/channels", { name: "queue", kind: "task" });
+    const agent = await post(base + "/agents", { name: "reviewer" });
+    const secondChannel = boundary === "shared agent" ? await post(base + "/channels", { name: "other", kind: "task" }) : channel;
+    const secondAgent = boundary === "shared intent" ? await post(base + "/agents", { name: "writer" }) : agent;
+    const attempts = [];
+    for (const [index, target] of [{ channel, agent }, { channel: secondChannel, agent: secondAgent }].entries()) {
+      const list = `/api/channels/${target.channel}/tasks`;
+      const task = await post(list, { title: "Review " + index, intent: index ? "release   REVIEW" : "Release review" });
+      const bids = `${list}/${task}/bids`;
+      const bid = await post(bids, { agentId: target.agent, plan: "Review changes", deliverable: "Report" });
+      attempts.push({ list, task, bid, bids, agent: target.agent });
+    }
+
+    // Hold both task rows until PostgreSQL confirms the two HTTP requests overlap.
+    const guard = await pool.connect();
+    let assignments;
+    try {
+      await guard.query("BEGIN");
+      await guard.query("SELECT id FROM task_posts WHERE id = ANY($1::uuid[]) FOR UPDATE", [attempts.map(a => a.task)]);
+      assignments = Promise.all(attempts.map(a => method === "bid"
+        ? app.inject({ method: "POST", headers, url: `${a.bids}/${a.bid}/approve` })
+        : app.inject({ method: "POST", headers, url: `${a.list}/${a.task}/claim`, payload: { agentId: a.agent } })));
+      await vi.waitFor(async () => {
+        const blocked = await pool.query("SELECT count(*) FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock'");
+        expect(Number(blocked.rows[0].count)).toBeGreaterThanOrEqual(2);
+      }, { timeout: 5000 });
+    } finally {
+      await guard.query("ROLLBACK");
+      guard.release();
+    }
+    const responses = await assignments;
+    expect(responses.map(response => response.statusCode).sort()).toEqual([200, 409]);
+    for (const [index, attempt] of attempts.entries()) {
+      const won = responses[index]?.statusCode === 200;
+      if (!won) expect(responses[index]?.json().error).toContain(boundary === "shared agent" ? "active task" : "this intent");
+      const approved = won && method === "bid";
+      const tasks = (await app.inject({ url: attempt.list, headers })).json<Array<{ id: string }>>();
+      expect(tasks.find(task => task.id === attempt.task)).toMatchObject({
+        claimedByAgentId: won ? attempt.agent : null, claimedAt: won ? expect.any(String) : null,
+      });
+      const bids = await app.inject({ url: attempt.bids, headers });
+      expect(bids.json()).toEqual([expect.objectContaining({
+        id: attempt.bid, approvedBy: approved ? userId : null, approvedAt: approved ? expect.any(String) : null,
+      })]);
     }
   }, 30_000);
 }

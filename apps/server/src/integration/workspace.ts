@@ -1,8 +1,9 @@
+import { channel as diagnosticsChannel } from "node:diagnostics_channel";
 import { and, eq } from "drizzle-orm";
 import { randomBytes, randomUUID } from "node:crypto";
-import { expect, it } from "vitest";
+import { expect, it, vi } from "vitest";
 import { config } from "../config.js";
-import { db } from "../db/index.js";
+import { db, pool } from "../db/index.js";
 import { knowledgeSources } from "../db/knowledge-schema.js";
 import { channels, memberRoles, members, messages, roles, sessions, users } from "../db/schema.js";
 import { app } from "../index.js";
@@ -50,6 +51,7 @@ export function registerWorkspaceScenarios(fixture: ScenarioFixture) {
     expect((await grant(recipient!.id, privileged.json<{ id: string }>().id, delegated)).statusCode).toBe(403);
     expect((await grant(recipient!.id, undefined, delegated)).statusCode).toBe(403);
     expect((await grant(recipient!.id, ownerRole!.id, delegated)).statusCode).toBe(403);
+    expect((await grant(delegate!.id, ownerRole!.id, delegated)).statusCode).toBe(403);
     expect((await grant(recipient!.id, ownerRole!.id, owner)).statusCode).toBe(403);
 
     // Workspace ownership still follows the workspace record when an old row assigns Owner.
@@ -71,6 +73,22 @@ export function registerWorkspaceScenarios(fixture: ScenarioFixture) {
     expect((await revoke(recipient!.id, readerRoleId)).statusCode).toBe(204);
     const remaining = await inject({ url: `${workspace}/members`, headers: owner });
     expect(remaining.json()).toContainEqual({ id: recipient!.id, handle: "role-recipient", roleIds: [] });
+    const client = await pool.connect();
+    try {
+      await client.query("begin");
+      await client.query("update roles set permissions = $1 where id = $2", [permissions.readMessages, administer.json<{ id: string }>().id]);
+      const pending = Promise.resolve(createRole("After revocation", permissions.readMessages, delegated));
+      const { rows: [backend] } = await client.query<{ pid: number }>("select pg_backend_pid() as pid");
+      await vi.waitFor(async () => {
+        const waiting = await pool.query("select 1 from pg_stat_activity where $1 = any(pg_blocking_pids(pid))", [backend!.pid]);
+        expect(waiting.rowCount).toBeGreaterThan(0);
+      });
+      await client.query("commit");
+      expect((await pending).statusCode).toBe(403);
+    } finally {
+      await client.query("rollback");
+      client.release();
+    }
     expect((await revoke(delegate!.id, administer.json<{ id: string }>().id)).statusCode).toBe(204);
     expect((await grant(recipient!.id, readerRoleId, delegated)).statusCode).toBe(403);
   });
@@ -207,10 +225,10 @@ export function registerWorkspaceScenarios(fixture: ScenarioFixture) {
       method: "POST",
       url: `/api/servers/${server.id}/roles`,
       headers: { cookie },
-      payload: { name: "Reader", permissions: 1 },
+      payload: { name: "Participant", permissions: 7 },
     });
     expect(readerRoleResponse.statusCode).toBe(201);
-    const readerRole = readerRoleResponse.json<{ id: string }>();
+    const readerRole = readerRoleResponse.json<{ id: string; permissions: number }>();
     const addReader = await inject({
       method: "POST",
       url: `/api/servers/${server.id}/members`,
@@ -225,7 +243,7 @@ export function registerWorkspaceScenarios(fixture: ScenarioFixture) {
       channels: expect.arrayContaining([expect.objectContaining({ id: channel.id })]),
     });
     const readerContext = await inject({ url: `/api/servers/${server.id}/access`, headers: outsiderHeaders });
-    expect(readerContext.json()).toEqual({ permissions: permissions.readMessages, channels: [] });
+    expect(readerContext.json()).toEqual({ permissions: readerRole.permissions, channels: [] });
     const memberDirectory = `/api/servers/${server.id}/members`;
     expect((await inject({ url: memberDirectory, headers: outsiderHeaders })).statusCode).toBe(403);
     const memberList = await inject({ url: memberDirectory, headers: { cookie } });
@@ -308,6 +326,86 @@ export function registerWorkspaceScenarios(fixture: ScenarioFixture) {
       payload: { hostId: outsiderHost.id },
     });
     expect(allowHostResponse.statusCode).toBe(201);
+    const otherWorkspace = await inject({ method: "POST", url: "/api/servers", headers: { cookie },
+      payload: { name: "Other workspace" } });
+    const otherRole = await inject({ method: "POST", headers: { cookie },
+      url: `/api/servers/${otherWorkspace.json().id}/roles`, payload: { name: "Foreign", permissions: 7 } });
+    expect((await inject({ method: "PUT", url: `${restrictionsUrl}/${otherRole.json().id}`,
+      headers: { cookie }, payload: { denied: 1 } })).statusCode).toBe(404);
+
+    const ownerSocket = await app.injectWS("/ws");
+    const memberSocket = await app.injectWS("/ws");
+    const hostSocket = await app.injectWS("/ws");
+    const exchange = (socket: WebSocket, send: object, match: Record<string, unknown>) => {
+      const received = nextWebSocketFrame(socket, JSON.stringify(match), (value) =>
+        typeof value === "object" && value !== null &&
+        Object.entries(match).every(([key, expected]) => Reflect.get(value, key) === expected));
+      socket.send(JSON.stringify(send));
+      return received;
+    };
+    const restrict = async (denied: number) => {
+      expect((await inject({ method: "PUT", url: restrictionUrl, headers: { cookie }, payload: { denied } })).statusCode).toBe(200);
+    };
+    const tasks: string[] = [];
+    const broadcasts: string[] = [];
+    hostSocket.on("message", (raw: RawData) => {
+      const frame = JSON.parse(raw.toString());
+      if (frame.t === "task") tasks.push(frame.text);
+    });
+    memberSocket.on("message", (raw: RawData) => {
+      const frame = JSON.parse(raw.toString());
+      if (frame.t === "msg") broadcasts.push(frame.text);
+    });
+    try {
+      await exchange(ownerSocket, { t: "hello", session: sessionSecret }, { t: "init" });
+      await exchange(memberSocket, { t: "hello", session: outsiderSecret }, { t: "init" });
+      await exchange(hostSocket, { t: "host", token: outsiderHostResponse.json().token,
+        agents: ["shared-agent"], machine: "outsider host" }, { t: "host.registered" });
+      // Wait for the handler's final permission decision, including routing after broadcast.
+      const send = async (socket: WebSocket, text: string) => {
+        const diagnostics = diagnosticsChannel("swarmroom.websocket.frame_processed");
+        let done!: () => void;
+        const completed = new Promise<void>(resolve => { done = resolve; });
+        const listener = (type: unknown) => { if (type === "msg") done(); };
+        diagnostics.subscribe(listener);
+        try {
+          socket.send(JSON.stringify({ t: "msg", channelId: channel.id, text }));
+          await completed;
+        } finally {
+          diagnostics.unsubscribe(listener);
+        }
+      };
+      await restrict(2);
+      await send(memberSocket, "denied-send");
+      const deniedHistory = await inject({ url: historyUrl, headers: outsiderHeaders });
+      expect(deniedHistory.json<Array<{ body: string }>>().map(row => row.body)).not.toContain("denied-send");
+      await restrict(4);
+      await send(memberSocket, "@shared-agent denied-invoke");
+      const allowedHistory = await inject({ url: historyUrl, headers: outsiderHeaders });
+      expect(allowedHistory.json<Array<{ body: string }>>().map(row => row.body)).toContain("@shared-agent denied-invoke");
+      expect(tasks).toEqual([]);
+      await restrict(1);
+      await send(ownerSocket, "@shared-agent hidden");
+      expect(broadcasts).not.toContain("@shared-agent hidden");
+      await exchange(hostSocket, { t: "reply", channelId: channel.id, agent: "shared-agent", text: "denied-reply" },
+        { code: "unauthorized_reply" });
+      await exchange(hostSocket, { t: "agent.usage", channelId: channel.id, agent: "shared-agent",
+        requesterId: userId, tokensIn: 1, tokensOut: 1 }, { code: "unauthorized_usage" });
+      await restrict(0);
+      await send(ownerSocket, "@shared-agent visible");
+      await vi.waitFor(() => {
+        expect(tasks).toEqual(["@shared-agent visible"]);
+        expect(broadcasts).toContain("@shared-agent visible");
+      });
+      expect(broadcasts).not.toContain("@shared-agent hidden");
+      const history = await inject({ url: historyUrl, headers: outsiderHeaders });
+      expect(history.json<Array<{ body: string }>>().map(row => row.body)).not.toContain("denied-send");
+    } finally {
+      ownerSocket.terminate();
+      memberSocket.terminate();
+      hostSocket.terminate();
+    }
+
     const unauthorizedAllow = await inject({
       method: "POST",
       url: `/api/agents/${agent.id}/hosts`,

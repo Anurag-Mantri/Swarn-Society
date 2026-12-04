@@ -97,7 +97,7 @@ export function registerServicesScenarios(fixture: ScenarioFixture) {
       socket.terminate();
       unrelated.terminate();
     }
-  });
+  }, 15_000);
 
   it("registers immutable manifests and limits approval to the host owner's declared capabilities", async () => {
     const { userId } = fixture;
@@ -160,6 +160,7 @@ export function registerServicesScenarios(fixture: ScenarioFixture) {
   }, 30_000);
 
   it("moves internal credits once per request and prevents concurrent overspending", async () => {
+    const { userId } = fixture;
     const headers = { cookie: `session=${sessionSecret}` };
     const workspace = await inject({ method: "POST", url: "/api/servers", headers, payload: { name: "Credit ledger test" } });
     expect(workspace.statusCode).toBe(201);
@@ -278,6 +279,7 @@ export function registerServicesScenarios(fixture: ScenarioFixture) {
   }, 30_000);
 
   it("searches memory within the selected scope without exposing private channel or agent notes", async () => {
+    const { userId } = fixture;
     const headers = { cookie: `session=${sessionSecret}` };
     const created = await inject({ method: "POST", url: "/api/servers", headers, payload: { name: "Memory fixture" } });
     expect(created.statusCode).toBe(201);
@@ -300,7 +302,7 @@ export function registerServicesScenarios(fixture: ScenarioFixture) {
     const teammateHeaders = { cookie: `session=${secret}` };
     const role = await inject({
       method: "POST", url: `/api/servers/${serverId}/roles`, headers,
-      payload: { name: "Memory reader", permissions: permissions.readMessages },
+      payload: { name: "Memory writer", permissions: permissions.readMessages | permissions.sendMessages },
     });
     const { id: roleId } = role.json<{ id: string }>();
     expect((await inject({
@@ -326,5 +328,19 @@ export function registerServicesScenarios(fixture: ScenarioFixture) {
     expect((await inject({ method: "DELETE", url: notePath, headers: teammateHeaders })).statusCode).toBe(404);
     expect((await inject({ method: "DELETE", url: notePath, headers })).statusCode).toBe(204);
     expect((await inject({ url: `${url}?scope=workspace`, headers })).json()).toEqual([]);
+    const restrict = (denied: number) => inject({ method: "PUT", url: `/api/channels/${channelId}/role-restrictions/${roleId}`,
+      headers, payload: { denied } });
+    expect((await restrict(0)).statusCode).toBe(200);
+    for (const scope of ["channel", "workspace"]) {
+      const saved = await inject({ method: "POST", url, headers: teammateHeaders,
+        payload: { scope, ...(scope === "channel" && { targetId: channelId }), body: "Retained note" } });
+      expect(saved.statusCode).toBe(201);
+      if (scope === "channel") expect((await restrict(permissions.sendMessages)).statusCode).toBe(200);
+      else await db.delete(members).where(and(eq(members.serverId, serverId), eq(members.userId, teammate.id)));
+      expect((await inject({ method: "DELETE", url: `${url}/${saved.json().id}`, headers: teammateHeaders })).statusCode).toBe(403);
+      const search = scope === "channel" ? `scope=channel&targetId=${channelId}` : "scope=workspace";
+      const retained = await inject({ url: `${url}?${search}`, headers });
+      expect(retained.json()).toContainEqual(expect.objectContaining({ id: saved.json().id }));
+    }
   }, 30_000);
 }

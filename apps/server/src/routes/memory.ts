@@ -93,9 +93,15 @@ export const memoryRoutes: FastifyPluginAsync = async (app) => {
     if (!access) return;
     const parsed = params.extend({ noteId: z.string().uuid() }).safeParse(request.params);
     if (!parsed.success) return reply.code(400).send({ error: "Provide a valid note ID." });
-    const [removed] = await db.delete(memoryNotes).where(and(
-      eq(memoryNotes.serverId, access.serverId), eq(memoryNotes.id, parsed.data.noteId), eq(memoryNotes.authorId, access.userId),
-    )).returning({ id: memoryNotes.id });
+    const ownedNote = and(eq(memoryNotes.serverId, access.serverId), eq(memoryNotes.id, parsed.data.noteId),
+      eq(memoryNotes.authorId, access.userId));
+    const [note] = await db.select({ scope: memoryNotes.scope, channelId: memoryNotes.channelId, agentId: memoryNotes.agentId })
+      .from(memoryNotes).where(ownedNote).limit(1);
+    if (!note) return reply.code(404).send({ error: "Note not found." });
+    if (!await memoryAccess(access.serverId, access.userId, note.scope, note.channelId ?? note.agentId ?? undefined, true)) {
+      return reply.code(403).send({ error: "You cannot delete memory in this scope." });
+    }
+    const [removed] = await db.delete(memoryNotes).where(ownedNote).returning({ id: memoryNotes.id });
     return removed ? reply.code(204).send() : reply.code(404).send({ error: "Note not found." });
   });
 };

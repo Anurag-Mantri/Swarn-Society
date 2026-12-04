@@ -61,6 +61,9 @@ export function registerRealtimeScenarios(fixture: ScenarioFixture) {
     });
     expect(agentResponse.statusCode).toBe(201);
 
+    const foreign = await inject({ method: "POST", url: "/api/servers", headers: { cookie }, payload: { name: "Foreign workspace" } });
+    expect((await inject({ method: "POST", url: `/api/servers/${foreign.json().id}/agents`, headers: { cookie },
+      payload: { name: "foreign-only" } })).statusCode).toBe(201);
     const hostResponse = await inject({
       method: "POST",
       url: "/api/hosts",
@@ -102,7 +105,7 @@ export function registerRealtimeScenarios(fixture: ScenarioFixture) {
 
       const task = nextWebSocketFrame(hostSocket, "agent task", (frame) =>
         typeof frame === "object" && frame !== null && "t" in frame && frame.t === "task");
-      userSocket.send(JSON.stringify({ t: "msg", channelId: channel.id, text: "@routing-agent inspect this" }));
+      userSocket.send(JSON.stringify({ t: "msg", channelId: channel.id, text: "@routing-agent @routing-agent @foreign-only @unknown inspect this" }));
       expect(await task).toMatchObject({
         t: "task",
         channelId: channel.id,
@@ -175,6 +178,30 @@ export function registerRealtimeScenarios(fixture: ScenarioFixture) {
       }));
       expect(await invalidThread).toMatchObject({ code: "invalid_thread" });
 
+      const expectInvalidRoot = async (socket: WebSocket, frame: object) => {
+        const rejected = nextWebSocketFrame(socket, "invalid thread root", (result) =>
+          typeof result === "object" && result !== null && "code" in result && result.code === "invalid_thread");
+        socket.send(JSON.stringify(frame));
+        await rejected;
+      };
+      await expectInvalidRoot(userSocket, { t: "msg", channelId: channel.id, threadId: randomUUID(), text: "missing" });
+      await expectInvalidRoot(hostSocket, { t: "reply", channelId: typedChannels[0]!.id,
+        agent: "routing-agent", threadId: root.id, text: "wrong channel" });
+
+      const legacyHost = (await app.inject({ method: "POST", url: "/api/hosts", headers: { cookie },
+        payload: { machine: "legacy" } })).json<{ id: string; token: string }>();
+      const legacy = await connectWebSocket(url);
+      hostSockets.push(legacy);
+      const legacyReady = nextWebSocketFrame(legacy, "legacy registration", value =>
+        typeof value === "object" && value !== null && "t" in value && value.t === "host.registered");
+      legacy.send(JSON.stringify({ t: "host", token: legacyHost.token, machine: "legacy", agents: ["routing-agent"] }));
+      await legacyReady;
+      await db.update(agentHosts).set({ priority: 0 }).where(eq(agentHosts.hostId, legacyHost.id));
+      const legacyTasks: string[] = [];
+      legacy.on("message", (raw: RawData) => {
+        const frame = JSON.parse(raw.toString());
+        if (frame.t === "task") legacyTasks.push(frame.text);
+      });
       const threadedTask = nextWebSocketFrame(hostSocket, "threaded task", (frame) =>
         typeof frame === "object" && frame !== null && "t" in frame && frame.t === "task");
       userSocket.send(JSON.stringify({
@@ -241,6 +268,13 @@ export function registerRealtimeScenarios(fixture: ScenarioFixture) {
       expect(await sendAdapter(hostSocket, { ...snapshotFrame, sha256: "b".repeat(64) })).toMatchObject({ code: "adapter_conflict" });
       expect((await inject({ method: "DELETE", url: approvalUrl, headers: { cookie } })).statusCode).toBe(204);
       expect(await sendAdapter(hostSocket, resourceFrame)).toMatchObject({ code: "adapter_denied" });
+      const child = threadHistory.json<Array<{ id: string }>>()[0]!;
+      await expectInvalidRoot(userSocket, { t: "msg", channelId: channel.id, threadId: child.id, text: "nested" });
+      const preferred = nextWebSocketFrame(legacy, "top-level legacy routing", value =>
+        typeof value === "object" && value !== null && "t" in value && value.t === "task");
+      userSocket.send(JSON.stringify({ t: "msg", channelId: channel.id, text: "@routing-agent top level" }));
+      await preferred;
+      expect(legacyTasks).toEqual(["@routing-agent top level"]);
 
       const oldHostClosed = new Promise<number>((resolve) => {
         hostSocket.once("close", (code) => resolve(code));
@@ -281,18 +315,27 @@ export function registerRealtimeScenarios(fixture: ScenarioFixture) {
     });
     expect(history.statusCode).toBe(200);
     const persistedMessages = history.json<Array<{ body: string; authorKind: string }>>();
-    expect(persistedMessages).toHaveLength(2);
+    expect(persistedMessages).toHaveLength(3);
     const messageSources = await db.select().from(knowledgeSources).where(and(
       eq(knowledgeSources.channelId, channel.id), eq(knowledgeSources.type, "message.posted"),
     ));
-    expect(messageSources).toHaveLength(4);
+    expect(messageSources).toHaveLength(5);
     expect(messageSources.map(({ event }) => event)).toEqual(expect.arrayContaining([
       expect.objectContaining({ author: { kind: "person", id: userId } }),
       expect.objectContaining({ author: expect.objectContaining({ kind: "agent" }) }),
     ]));
+    const root = history.json<Array<{ id: string; body: string }>>().find(row => row.body.includes("inspect this"));
+    const source = messageSources.find(row => row.sourceId === root?.id);
+    expect(source?.event).toMatchObject({ mentionedAgentIds: [agentResponse.json().id] });
+    expect(JSON.stringify(messageSources)).not.toContain("inspect this");
+    const evidence = await db.select({ relation: knowledgeEdges.relation }).from(knowledgeEdgeSources)
+      .innerJoin(knowledgeEdges, eq(knowledgeEdges.id, knowledgeEdgeSources.edgeId))
+      .where(eq(knowledgeEdgeSources.sourceId, source!.id));
+    expect(evidence.filter(edge => edge.relation === "mentioned_in")).toHaveLength(1);
     expect(JSON.stringify(messageSources)).not.toContain("follow up");
+
     expect(persistedMessages).toEqual(expect.arrayContaining([
-      expect.objectContaining({ authorKind: "user", body: "@routing-agent inspect this" }),
+      expect.objectContaining({ authorKind: "user", body: "@routing-agent @routing-agent @foreign-only @unknown inspect this" }),
       expect.objectContaining({ authorKind: "agent", body: "completed" }),
     ]));
   }, 30_000);

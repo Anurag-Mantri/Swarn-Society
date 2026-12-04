@@ -1,13 +1,13 @@
 import { workspaceSnapshotBranch } from "@swarmroom/protocol";
-import { and, eq } from "drizzle-orm";
+import { and, eq, sql } from "drizzle-orm";
 import { randomBytes, randomUUID } from "node:crypto";
-import { expect, it } from "vitest";
-import { db } from "../db/index.js";
+import { expect, it, vi } from "vitest";
+import { db, pool } from "../db/index.js";
 import { knowledgeEdges, knowledgeEdgeSources, knowledgeSources } from "../db/knowledge-schema.js";
 import { agents, channels, members, messages, sessions, taskPosts, users } from "../db/schema.js";
 import { backfillKnowledgeGraph } from "../knowledge/backfill.js";
 import { rebuildKnowledgeGraph } from "../knowledge/rebuild.js";
-import { storeKnowledgeEvent } from "../knowledge/storage.js";
+import { recordKnowledgeEvent, storeKnowledgeEvent } from "../knowledge/storage.js";
 import { permissions } from "../permissions.js";
 import { hashSecret } from "../security.js";
 import type { ScenarioFixture } from "./fixture.js";
@@ -154,17 +154,22 @@ export function registerKnowledgeScenarios(fixture: ScenarioFixture) {
       method: "POST", url: `/api/servers/${serverId}/channels`, headers, payload: { name: "history", kind: "task" },
     });
     const { id: channelId } = channel.json<{ id: string }>();
+    const [claimant] = await db.insert(users).values({ githubId: "legacy-claimant", handle: "claimant" }).returning();
     const [agent] = await db.insert(agents).values({
-      serverId, ownerId: userId, name: "Renamed agent", role: "Review",
+      serverId, ownerId: claimant!.id, name: "Renamed agent", role: "Review",
     }).returning();
     const [historicalTask] = await db.insert(taskPosts).values({
       channelId, createdBy: userId, title: "Sensitive title", intent: "sensitive intent",
       claimedByAgentId: agent!.id, claimedAt: new Date(), resolution: "done",
       resolvedAt: new Date(), resolvedBy: userId, result: "Sensitive result",
     }).returning();
-    await inject({
+    const liveTask = await inject({
       method: "POST", url: `/api/channels/${channelId}/tasks`, headers, payload: { title: "Live task" },
     });
+    const liveAgent = await inject({ method: "POST", url: `/api/servers/${serverId}/agents`,
+      headers, payload: { name: "live-reviewer" } });
+    expect((await inject({ method: "POST", url: `/api/channels/${channelId}/tasks/${liveTask.json().id}/claim`,
+      headers, payload: { agentId: liveAgent.json().id } })).statusCode).toBe(200);
     const [legacy] = await db.insert(messages).values({
       channelId, authorKind: "agent", authorId: "Old agent name", body: "Sensitive message",
     }).returning();
@@ -184,7 +189,15 @@ export function registerKnowledgeScenarios(fixture: ScenarioFixture) {
     await expect(backfillKnowledgeGraph(serverId.toUpperCase())).resolves.toEqual({ messagesImported: 251, taskEventsImported: 3 });
     await expect(backfillKnowledgeGraph(serverId)).resolves.toEqual({ messagesImported: 0, taskEventsImported: 0 });
     const sources = await db.select().from(knowledgeSources).where(eq(knowledgeSources.serverId, serverId));
-    expect(sources).toHaveLength(255);
+    expect(sources).toHaveLength(256);
+    const historical = sources.find(row => row.type === "task.assigned" && row.sourceId === historicalTask!.id)!;
+    expect(historical.event).not.toHaveProperty("assignedBy");
+    expect(sources.find(row => row.type === "task.assigned" && row.sourceId === liveTask.json().id)?.event)
+      .toMatchObject({ assignedBy: userId, agentId: liveAgent.json().id });
+    const facts = await db.select({ relation: knowledgeEdges.relation }).from(knowledgeEdgeSources)
+      .innerJoin(knowledgeEdges, eq(knowledgeEdges.id, knowledgeEdgeSources.edgeId)).where(eq(knowledgeEdgeSources.sourceId, historical.id));
+    expect(facts).toContainEqual({ relation: "assigned_to" });
+    expect(facts).not.toContainEqual({ relation: "assigned_by" });
     expect(sources.filter(({ sourceId }) => sourceId === historicalTask!.id).map(({ type }) => type).sort())
       .toEqual(["task.assigned", "task.completed", "task.posted"]);
     expect(sources.find(({ sourceId }) => sourceId === legacy!.id)?.event).not.toHaveProperty("author");
@@ -309,5 +322,46 @@ export function registerKnowledgeScenarios(fixture: ScenarioFixture) {
     expect(approvedView.edges.map(({ relation }) => relation)).toContain("references_task");
     expect(approvedView.sources.map(({ type }) => type)).toContain("task.reference.proposed");
     expect(JSON.stringify(approvedView)).not.toContain("Release checklist");
+  });
+
+  it("waits for a live graph writer and rolls back repairs on a later invalid source", async () => {
+    const { userId } = fixture;
+    const headers = { cookie: `session=${sessionSecret}` };
+    const workspace = await inject({ method: "POST", url: "/api/servers", headers, payload: { name: "Repair ordering" } });
+    const serverId: string = workspace.json().id;
+    const event = { type: "file.changed", serverId, sourceId: randomUUID(), fileId: randomUUID(),
+      actor: { kind: "person", id: userId }, occurredAt: new Date().toISOString() } as const;
+    await storeKnowledgeEvent(event);
+    let rebuild: ReturnType<typeof rebuildKnowledgeGraph> | undefined;
+    const live = await db.transaction(async tx => {
+      const inserted = await recordKnowledgeEvent(tx, { ...event, fileId: randomUUID(), sourceId: randomUUID() });
+      const { rows: [writer] } = await tx.execute<{ pid: number }>(sql`select pg_backend_pid() as pid`);
+      rebuild = rebuildKnowledgeGraph(serverId);
+      await vi.waitFor(async () => {
+        const blocked = await pool.query(
+          "select 1 from pg_stat_activity where wait_event = 'advisory' and $1 = any(pg_blocking_pids(pid))", [writer!.pid]);
+        expect(blocked.rowCount).toBe(1);
+      });
+      return inserted;
+    });
+    expect(await rebuild).toEqual({ sourcesReplayed: 2 });
+    const snapshot = async () => {
+      const tables = ["knowledge_sources", "knowledge_nodes", "knowledge_edges", "knowledge_node_sources", "knowledge_edge_sources"];
+      return Promise.all(tables.map(async table => (await pool.query(
+        `select to_jsonb(t) as value from ${table} t where server_id = $1 order by to_jsonb(t)`, [serverId])).rows));
+    };
+    const intact = await snapshot();
+    for (const rows of intact) expect(rows.length).toBeGreaterThan(0);
+    expect(intact[0]?.some(row => row.value.id === live.sourceId)).toBe(true);
+    for (const evidence of intact.slice(3)) expect(evidence.some(row => row.value.source_id === live.sourceId)).toBe(true);
+
+    const sources = await db.select().from(knowledgeSources).where(eq(knowledgeSources.serverId, serverId)).orderBy(knowledgeSources.id);
+    await db.delete(knowledgeEdgeSources).where(eq(knowledgeEdgeSources.sourceId, sources[0]!.id));
+    // First source will restore its missing links before the second source fails its identity check.
+    await db.update(knowledgeSources).set({ event: { ...event, sourceId: "inconsistent" } })
+      .where(eq(knowledgeSources.id, sources[1]!.id));
+    const before = await snapshot();
+    await expect(rebuildKnowledgeGraph(serverId)).rejects.toThrow("metadata check");
+    expect(await snapshot()).toEqual(before);
   });
 }

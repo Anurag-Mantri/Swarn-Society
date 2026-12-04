@@ -15,6 +15,8 @@ import { registerTaskScenarios } from "./integration/tasks.js";
 import { registerWorkspaceScenarios } from "./integration/workspace.js";
 import { hashSecret } from "./security.js";
 
+// The integration suite drives every scenario against one in-process API.
+vi.hoisted(() => vi.stubEnv("HTTP_RATE_LIMIT_PER_MINUTE", "1000"));
 const databaseUrl = process.env.TEST_DATABASE_URL;
 const integration = describe.skipIf(!databaseUrl);
 
@@ -49,6 +51,7 @@ integration("Postgres-backed server routes", () => {
     await app.close();
     await flushHostStatusUpdates();
     await pool.end();
+    vi.unstubAllEnvs();
   });
 
   afterEach(() => {

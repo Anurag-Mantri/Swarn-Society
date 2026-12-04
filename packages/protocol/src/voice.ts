@@ -40,8 +40,11 @@ export const voiceHostSelectionSchema = z.object({ hostId: id.nullable() }).stri
 export type VoiceTokenRequest = z.infer<typeof voiceTokenRequestSchema>;
 export type VoiceTokenResponse = z.infer<typeof voiceTokenResponseSchema>;
 export type VoiceGrant = z.infer<typeof voiceGrantSchema>;
-export type VoiceJoin = VoiceGrant & { canPublish: boolean };
-export type VoiceSettings = {
-  hostId: string | null;
-  hosts: Array<{ id: string; machineLabel: string; connected: boolean }>;
-};
+
+export const voiceJoinSchema = voiceGrantSchema.extend({ canPublish: z.boolean() });
+export const voiceSettingsSchema = voiceHostSelectionSchema.extend({
+  hosts: z.array(z.object({ id, machineLabel: z.string().min(1), connected: z.boolean() }).strict()),
+});
+
+export type VoiceJoin = z.infer<typeof voiceJoinSchema>;
+export type VoiceSettings = z.infer<typeof voiceSettingsSchema>;

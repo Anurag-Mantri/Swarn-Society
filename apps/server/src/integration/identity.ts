@@ -14,6 +14,7 @@ export function registerIdentityScenarios(fixture: ScenarioFixture) {
   const { inject, sessionSecret } = fixture;
 
   it("validates OAuth state, verifies the GitHub profile and creates a hashed session", async () => {
+    const { userId } = fixture;
     const start = await inject({ method: "GET", url: "/auth/github" });
     expect(start.statusCode).toBe(302);
     const stateHeader = start.headers["set-cookie"];
@@ -105,9 +106,9 @@ export function registerIdentityScenarios(fixture: ScenarioFixture) {
       const cookie = response.cookies.find(({ name }) => name === "sso_pending")!.value;
       return { authorization, redirect, cookie };
     };
-    const finish = async (group = "engineering", invalidSignature = false) => {
+    const finish = async (group = "engineering", invalidSignature = false, claims: Parameters<typeof provider.authorize>[3] = {}) => {
       const attempt = await begin();
-      const code = provider.authorize(attempt.authorization, group, invalidSignature);
+      const code = provider.authorize(attempt.authorization, group, invalidSignature, claims);
       attempt.redirect.searchParams.set("code", code);
       attempt.redirect.searchParams.set("state", attempt.authorization.searchParams.get("state")!);
       const request = { url: `${attempt.redirect.pathname}${attempt.redirect.search}`, headers: { cookie: `sso_pending=${attempt.cookie}` } };
@@ -125,6 +126,26 @@ export function registerIdentityScenarios(fixture: ScenarioFixture) {
       expect(invalid.statusCode).toBe(400);
       expect(provider.requests()).toBe(0);
       const failedPath = `/?sso=${serverId}&ssoError=1`;
+      const pendingCookie = { cookie: `sso_pending=${tampered.cookie}` };
+      const callbackQuery = `?code=unused&state=${originalState}`;
+      const wrongState = await idp.inject({ url: tampered.redirect.pathname + "?code=unused&state=" + randomUUID(), headers: pendingCookie });
+      expect(wrongState.headers.location).toBe(failedPath);
+      const crossWorkspace = await idp.inject({ url: `/auth/sso/${otherId}/callback${callbackQuery}`, headers: pendingCookie });
+      expect(crossWorkspace.statusCode).toBe(400);
+      const clock = vi.spyOn(Date, "now").mockReturnValue(Date.now() + 11 * 60_000);
+      try {
+        const expired = await idp.inject({ url: tampered.redirect.pathname + callbackQuery, headers: pendingCookie });
+        expect(expired.statusCode).toBe(400);
+      } finally {
+        clock.mockRestore();
+      }
+      expect(provider.requests()).toBe(0);
+      for (const claims of [{ nonce: randomUUID() }, { iss: "https://other.example.test" },
+        { aud: "another-client" }, { exp: Math.floor(Date.now() / 1000) - 600 }]) {
+        const { response } = await finish("engineering", false, claims);
+        expect(response.headers.location).toBe(failedPath);
+        expect(response.cookies.some(({ name }) => name === "session")).toBe(false);
+      }
       expect((await finish("other-group")).response.headers.location).toBe(failedPath);
       expect((await finish("engineering", true)).response.headers.location).toBe(failedPath);
       expect(await db.select().from(oidcIdentities).where(eq(oidcIdentities.issuer, provider.issuer))).toHaveLength(0);
