@@ -5,6 +5,12 @@ JSON over WebSocket at `/ws`. Every message has a `t` field naming its type. All
 Connection roles are decided by the first message: `hello` makes a **user** connection, `host` makes a **host** connection.
 
 
+## Workspace access settings
+
+`GET /api/servers/:serverId/access` returns the signed-in user's effective workspace permission mask. With both role and channel management privileges, it also returns workspace channel metadata for the restriction editor.
+
+`GET /api/servers/:serverId/members` returns each member's ID, handle, and assigned role IDs. It requires member management permission. The client uses the existing role, member grant, and channel restriction endpoints for edits.
+
 ## Workspace SSO
 
 `GET /auth/sso/:serverId` starts an authorization-code exchange for a configured workspace. `GET /auth/sso/:serverId/callback` consumes the provider response and starts an eight-hour session. Clients can link to `/?sso=<workspace-uuid>` to show the workspace sign-in button. A successful callback redirects to `/?workspace=<workspace-uuid>`.
@@ -209,3 +215,5 @@ Each new manifest version needs its own host approval. The manifest format and
 a complete example are in [Extensions](EXTENSIONS.md).
 
 Bid suggestion candidates carry an agent UUID, name and role. A suggestion returns `{bid}` with a validated bid or null for a decline. Saved bids identify their source as `member` or `agent`.
+
+Workspace role creation and membership grants require the actor to hold every granted permission, including the default Member role. Only workspace creation assigns the reserved Owner role. The access response contains the caller's permission mask and editable channels. Member assignments return the user and role UUIDs.

@@ -1,3 +1,4 @@
+import { workspaceAccessSchema, workspaceRoleSchema, workspaceMemberSchema, membershipResultSchema, channelRestrictionListSchema, channelRestrictionSchema } from '@swarmroom/protocol';
 import { taskBidCandidatesSchema, agentBidResultSchema } from '@swarmroom/protocol';
 import { channelUnreadSchema, channelReadAckSchema } from '@swarmroom/protocol';
 import { voiceJoinSchema, voiceSettingsSchema, voiceHostSelectionSchema } from '@swarmroom/protocol';
@@ -54,6 +55,22 @@ function post<T>(schema: z.ZodType<T>, path: string, body?: object): Promise<T> 
 export const api = {
   profile: () => request(profile, '/api/me'),
   workspaces: () => request(workspace.array(), '/api/servers'),
+  workspaceAccess: (workspaceId: string) =>
+    request(workspaceAccessSchema, `/api/servers/${encodeURIComponent(workspaceId)}/access`),
+  workspaceRoles: (workspaceId: string) =>
+    request(workspaceRoleSchema.array(), `/api/servers/${encodeURIComponent(workspaceId)}/roles`),
+  createRole: (workspaceId: string, name: string, permissions: number) =>
+    post(workspaceRoleSchema, `/api/servers/${encodeURIComponent(workspaceId)}/roles`, { name, permissions }),
+  workspaceMembers: (workspaceId: string) =>
+    request(workspaceMemberSchema.array(), `/api/servers/${encodeURIComponent(workspaceId)}/members`),
+  addWorkspaceMember: (workspaceId: string, userId: string, roleId?: string) =>
+    post(membershipResultSchema, `/api/servers/${encodeURIComponent(workspaceId)}/members`, { userId, roleId }),
+  channelRestrictions: (channelId: string) =>
+    request(channelRestrictionListSchema, `/api/channels/${encodeURIComponent(channelId)}/role-restrictions`),
+  saveChannelRestriction: (channelId: string, roleId: string, denied: number) =>
+    request(channelRestrictionSchema, `/api/channels/${encodeURIComponent(channelId)}/role-restrictions/${encodeURIComponent(roleId)}`, {
+      method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ denied }),
+    }),
   createWorkspace: (name: string) => post(workspace, '/api/servers', { name }),
   createChannel: (workspaceId: string, name: string, kind: ChannelKind) =>
     post(channel, `/api/servers/${encodeURIComponent(workspaceId)}/channels`, { name, kind }),

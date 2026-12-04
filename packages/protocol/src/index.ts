@@ -7,8 +7,9 @@ const text = (max: number) => z.string().trim().min(1).max(max);
 const threadId = z.string().uuid().optional();
 export const threadedHostProtocolVersion = 2;
 
-export const channelKindSchema = z.enum(["text", "voice", "task"]);
-export type ChannelKind = z.infer<typeof channelKindSchema>;
+import { channelKindSchema } from "./channel-kind.js";
+export { channelKindSchema };
+export type { ChannelKind } from "./channel-kind.js";
 
 export const createChannelSchema = z.object({
   name: z.string().trim().min(1),
@@ -178,3 +179,5 @@ export type { ChannelUnread } from "./notifications.js";
 export { taskBidCandidatesSchema, agentBidResultSchema } from "./agent-bids.js";
 export type { TaskBidCandidate, TaskBidRequest, TaskBidResponse } from "./agent-bids.js";
 export { containsKnownSecret } from "./secret-patterns.js";
+export { workspaceAccountIdSchema, workspacePermissions, workspaceAccessSchema, workspaceRoleSchema, workspaceMemberSchema, membershipResultSchema } from "./workspace-access.js";
+export type { WorkspaceAccess, WorkspaceMember, WorkspaceRole, ChannelRestriction } from "./workspace-access.js";

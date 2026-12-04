@@ -110,6 +110,70 @@ integration("Postgres-backed server routes", () => {
     vi.unstubAllGlobals();
   });
 
+  it("keeps delegated role creation and grants inside the administrator’s permissions", async () => {
+    const owner = { cookie: `session=${sessionSecret}` };
+    const create = await inject({
+      method: "POST", url: "/api/servers", headers: owner, payload: { name: "Delegated role boundaries" },
+    });
+    const { id: serverId } = create.json<{ id: string }>();
+    const workspace = `/api/servers/${serverId}`;
+    const createRole = (name: string, grants: number, headers = owner) => inject({
+      method: "POST", url: `${workspace}/roles`, headers, payload: { name, permissions: grants },
+    });
+    const grant = (memberId: string, roleId: string | undefined, headers = owner) => inject({
+      method: "POST", url: `${workspace}/members`, headers, payload: { userId: memberId, roleId },
+    });
+    const [delegate, recipient] = await db.insert(users).values([
+      { githubId: randomUUID(), handle: "role-delegate" },
+      { githubId: randomUUID(), handle: "role-recipient" },
+    ]).returning();
+    const delegateSecret = randomBytes(32).toString("base64url");
+    await db.insert(sessions).values({
+      userId: delegate!.id, secretHash: hashSecret(delegateSecret), expiresAt: new Date(Date.now() + 60_000),
+    });
+    const delegated = { cookie: `session=${delegateSecret}` };
+    const [ownerRole] = await db.select({ id: roles.id }).from(roles)
+      .where(and(eq(roles.serverId, serverId), eq(roles.name, "Owner")));
+    const administer = await createRole("Delegated administrator", permissions.readMessages | permissions.manageRoles | permissions.manageMembers);
+    const privileged = await createRole("Manage agents", permissions.manageAgents);
+    expect(administer.statusCode).toBe(201);
+    expect(privileged.statusCode).toBe(201);
+    expect((await grant(delegate!.id, administer.json<{ id: string }>().id)).statusCode).toBe(201);
+
+    expect((await createRole("Out of scope", permissions.manageAgents, delegated)).statusCode).toBe(403);
+    expect((await grant(recipient!.id, privileged.json<{ id: string }>().id, delegated)).statusCode).toBe(403);
+    expect((await grant(recipient!.id, undefined, delegated)).statusCode).toBe(403);
+    expect((await grant(delegate!.id, ownerRole!.id, delegated)).statusCode).toBe(403);
+    expect((await grant(recipient!.id, ownerRole!.id, owner)).statusCode).toBe(403);
+
+    // Workspace ownership still follows the workspace record when an old row assigns Owner.
+    await db.insert(memberRoles).values({ serverId, userId: delegate!.id, roleId: ownerRole!.id });
+    const access = await inject({ url: `${workspace}/access`, headers: delegated });
+    expect(access.json()).toMatchObject({
+      permissions: permissions.readMessages | permissions.manageRoles | permissions.manageMembers,
+    });
+    const reader = await createRole("Reader", permissions.readMessages, delegated);
+    expect(reader.statusCode).toBe(201);
+    expect((await grant(recipient!.id, reader.json<{ id: string }>().id, delegated)).statusCode).toBe(201);
+
+    const client = await pool.connect();
+    try {
+      await client.query("begin");
+      await client.query("update roles set permissions = $1 where id = $2", [permissions.readMessages, administer.json<{ id: string }>().id]);
+      const pending = Promise.resolve(createRole("After revocation", permissions.readMessages, delegated));
+      const { rows: [backend] } = await client.query<{ pid: number }>("select pg_backend_pid() as pid");
+      await vi.waitFor(async () => {
+        const waiting = await pool.query("select 1 from pg_stat_activity where $1 = any(pg_blocking_pids(pid))", [backend!.pid]);
+        expect(waiting.rowCount).toBeGreaterThan(0);
+      });
+      await client.query("commit");
+      expect((await pending).statusCode).toBe(403);
+    } finally {
+      await client.query("rollback");
+      client.release();
+    }
+  });
+
   it("validates OAuth state, verifies the GitHub profile and creates a hashed session", async () => {
     const start = await inject({ method: "GET", url: "/auth/github" });
     expect(start.statusCode).toBe(302);
@@ -303,7 +367,7 @@ integration("Postgres-backed server routes", () => {
       payload: { name: "Participant", permissions: 7 },
     });
     expect(readerRoleResponse.statusCode).toBe(201);
-    const readerRole = readerRoleResponse.json<{ id: string }>();
+    const readerRole = readerRoleResponse.json<{ id: string; permissions: number }>();
     const addReader = await inject({
       method: "POST",
       url: `/api/servers/${server.id}/members`,
@@ -312,6 +376,21 @@ integration("Postgres-backed server routes", () => {
     });
     expect(addReader.statusCode).toBe(201);
     const outsiderHeaders = { cookie: `session=${outsiderSecret}` };
+    const adminContext = await inject({ url: `/api/servers/${server.id}/access`, headers: { cookie } });
+    expect(adminContext.statusCode).toBe(200);
+    expect(adminContext.json()).toMatchObject({
+      channels: expect.arrayContaining([expect.objectContaining({ id: channel.id })]),
+    });
+    const readerContext = await inject({ url: `/api/servers/${server.id}/access`, headers: outsiderHeaders });
+    expect(readerContext.json()).toEqual({ permissions: readerRole.permissions, channels: [] });
+    const memberDirectory = `/api/servers/${server.id}/members`;
+    expect((await inject({ url: memberDirectory, headers: outsiderHeaders })).statusCode).toBe(403);
+    const memberList = await inject({ url: memberDirectory, headers: { cookie } });
+    expect(memberList.statusCode).toBe(200);
+    expect(memberList.json()).toEqual(expect.arrayContaining([expect.objectContaining({
+      id: outsider.id, roleIds: expect.arrayContaining([readerRole.id]),
+    })]));
+
     const historyUrl = `/api/channels/${channel.id}/messages`;
     const restrictionsUrl = `/api/channels/${channel.id}/role-restrictions`;
     const restrictionUrl = `${restrictionsUrl}/${role.id}`;
