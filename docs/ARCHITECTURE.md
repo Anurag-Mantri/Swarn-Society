@@ -1,73 +1,62 @@
 # Architecture
 
 ## Principles
-1. **Local-first:** agents run on teammates' computers; the server only coordinates.
-2. **Secrets never leave the host.**
-3. **Agents are members,** with identity, permissions, reputation and a host.
-4. **Cloud is a host type,** not the foundation.
+
+1. Agents run on teammates' machines or on an optional Linux host using the same daemon.
+2. The host daemon retrieves model provider credentials from the operating system keychain. Its provider broker makes the authenticated API calls.
+3. Agents have workspace identities, permissions, task history, and one or more authorized hosts.
+4. PostgreSQL is the system of record for workspace data and configuration.
 
 ## Components
+
 | Component | Responsibility |
 |---|---|
-| Control plane (`apps/server`) | Auth, servers/channels/roles, message history, agent registry, presence, task routing, budgets metadata |
-| Host daemon (`apps/daemon`) | Runs sandboxed agents, holds keys in the OS keychain, enforces token budgets, streams replies |
-| Client (`apps/web`) | Chat, agents panel, workspace editor, voice |
-| Collab server | Yjs document sync for the shared workspace (Hocuspocus) |
-| Media server | LiveKit for voice |
-| Cloud host (optional) | The same daemon interface in managed containers (gVisor/Firecracker) |
-| Knowledge graph worker | Builds deterministic nodes and edges from logs, tasks and workspace events; queues AI-assisted hypotheses |
-| Extension adapters (host-side) | Opt-in adapters that report approved application state and snapshots to the control plane |
-
-## Topology
-```
-  Client (browser/desktop) --WS--> Control plane <--outbound WS-- Host daemon (teammate's PC)
-                                       |  \                           |
-                                  Postgres  Redis                Sandbox -> agent -> model API
-                                       |
-                                 Collab server (Yjs) --> GitHub App --> sync branch
-```
+| Control plane (`apps/server`) | Fastify HTTP and WebSocket service for authentication, workspace access, chat, agent registration, task routing, audits, and internal credits |
+| PostgreSQL | Stores users, workspaces, channel history, tasks, workspace documents, graph sources, and operational records |
+| Client (`apps/web`) | SvelteKit browser client for chat, workspace administration, Monaco editing, tasks, and voice |
+| Host daemon (`apps/daemon`) | Validates server messages, runs tasks in rootless Podman, enforces host token budgets, and keeps provider credentials in the keychain |
+| Shared packages (`packages/protocol`, `packages/knowledge-graph`) | Wire schemas and deterministic graph extraction |
+| LiveKit | Optional media service. A designated host daemon signs short-lived room grants using its local signing credentials. |
+| GitHub App | An approved installation lets an operator inspect and publish a saved snapshot from the host. |
 
 ## Connectivity
-Daemons open an **outbound WebSocket** to the control plane, which traverses NATs and firewalls. Direct peer-to-peer (WebRTC / libp2p) is a later optimization.
+
+```mermaid
+flowchart LR
+    Browser["SvelteKit browser"] <-->|HTTPS and WSS| Server["Fastify control plane"]
+    Host["Host daemon"] -->|Outbound WSS| Server
+    Server <--> Postgres["PostgreSQL"]
+    Browser <-->|WebRTC| Voice["LiveKit"]
+    Host --> Sandbox["Rootless Podman"]
+    Sandbox -->|Task-scoped Unix socket| Host
+    Host -->|Allowlisted provider broker| Provider["Model provider"]
+    Host -->|Explicit snapshot publish| GitHub["GitHub workspace branch"]
+```
+
+Daemons initiate their own outbound WebSocket connections to the control plane. The browser uses the same origin for the UI, authentication, HTTP API, chat WebSocket, and collaboration WebSocket. LiveKit media travels separately. The control plane checks voice channel permissions before a designated host issues a room grant.
 
 ## Invocation flow
-1. A user posts a message that @mentions an agent.
-2. The control plane resolves the mention to an agent and picks an online host (priority list, failover).
-3. It sends a `task` to the daemon. If no host is online, it posts a system message.
-4. The daemon checks permissions and the requester's token budget.
-5. The daemon runs the agent in a sandbox and calls the model with the host's key.
-6. The daemon sends a `reply`; the server stores and broadcasts it, tagged with the host.
+
+1. A user mentions an agent in chat or explicitly runs an assigned task.
+2. The control plane checks channel permissions and looks for an authorized, connected host in priority order.
+3. The host daemon validates the request and starts the configured sandbox. Model requests pass through its allowlisted broker and are subject to the host's budget settings.
+4. The daemon returns a reply or status. The control plane persists chat replies and task run results for the appropriate channel. Hosts retain their local lifecycle logs.
+5. A human reviews an assigned run's output and records task completion or cancellation. Agent bid suggestions also require a human request and approval before assignment.
 
 ## Workspace and GitHub sync
-- Workspace is a Yjs-synced virtual filesystem.
-- A GitHub App pushes snapshots to `swarmroom/<server>-live`, never `main`; the UI shows a banner saying so.
-- Webhooks plus periodic `git fetch` feed a fetch/pull-needed indicator based on ahead/behind counts.
-- Humans merge to main through normal PRs.
 
-## Knowledge graph pipeline
-- Collect structured events: messages, task assignments, task completion, channel membership, file changes and commit provenance.
-- Generate deterministic nodes and edges from IDs and timestamps.
-- Store confidence, extraction method and source evidence on every node or edge.
-- Run AI extraction only on text sources that may contain unknown relationships.
-- Accept deterministic facts at the approved 90% threshold.
-- Keep low-confidence and conflicting facts pending until a human reviews them.
-- Rebuild the graph from source events; never treat inferred edges as the only source of truth.
+- Monaco edits a Yjs document. The Hocuspocus collaboration endpoint lives in the control plane and persists document updates in PostgreSQL.
+- The workspace owner can download a saved file snapshot. An operator publishes it from the host using the approved GitHub App installation. The CLI derives the `swarmroom/<workspace-id>-live` branch and verifies that it is eligible for publication.
+- The host CLI and VS Code extension compare workspace branch heads with a local checkout. The team integrates changes into the default branch through its normal pull request workflow.
+
+## Knowledge graph
+
+Structured sources such as messages, tasks, workspace edits, and approved commit receipts feed deterministic node and edge extraction. The control plane stores source evidence, extraction method, and confidence. Readers see graph evidence from scopes they can access. Explicit AI-assisted task proposals and low-confidence or conflicting edges enter human review. The graph can be rebuilt from recorded sources. [Knowledge graph](KNOWLEDGE_GRAPH.md)
 
 ## External app adapter boundary
-- Server admins manually register extension manifests.
-- The host daemon asks for explicit per-app permission before loading an adapter.
-- Adapters can access only resources declared in the manifest.
-- Adapter events use Zod-validated protocol messages.
-- The MVP does not scan for applications or derive integrations automatically.
 
-## Scaling notes
-Control plane is stateless apart from Postgres and Redis; run multiple instances behind a WebSocket-aware load balancer and fan out through Redis pub/sub. Agent compute scales with the number of hosts, not with the server.
+An administrator registers an extension manifest and the host owner approves declared capabilities before use. A manually configured host adapter reports the approved file or application state through validated protocol messages. The daemon supports a file adapter and a tested Blender project-file workflow. [Extensions](EXTENSIONS.md)
 
-## Current prototype vs target
-| Concern | Prototype | Target |
-|---|---|---|
-| Storage | JSON file | Postgres + Drizzle |
-| Auth | Name only | GitHub OAuth |
-| Editor | Textarea | Monaco + Yjs |
-| Agents | Chat only | Sandboxed tools via MCP |
-| Presence | In-memory | Redis |
+## Deployment and scaling
+
+Run one control-plane instance for a workspace deployment. Active sockets, host routing state, and the in-memory Yjs working set live in that instance. Saved workspace data persists in PostgreSQL. Redis-backed fan-out is the planned scaling approach in D-006. Agent capacity grows by adding authorized hosts. [Infrastructure guide](INFRASTRUCTURE.md) · [Architecture decisions](DECISIONS.md#d-006-postgres-with-drizzle-redis-for-presence)
