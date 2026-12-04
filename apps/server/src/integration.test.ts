@@ -1,10 +1,10 @@
 import { auditPageSchema, creditAccountPageSchema, creditLedgerSchema, workspaceSnapshotBranch, type TaskBidRequest, type TaskRun, type TaskRunRequest, type VoiceTokenRequest } from "@swarmroom/protocol";
 import Fastify, { type InjectOptions } from "fastify";
 import cookiePlugin from "@fastify/cookie";
+import { connect, createServer, type Socket } from "node:net";
 import { randomBytes, randomUUID } from "node:crypto";
 import { spawn } from "node:child_process";
 import { once } from "node:events";
-import { createServer } from "node:net";
 import { setTimeout as wait } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { channel as diagnosticsChannel } from "node:diagnostics_channel";
@@ -14,6 +14,8 @@ import { and, eq, sql } from "drizzle-orm";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { app, expireStaleHosts, flushHostStatusUpdates } from "./index.js";
 import { config } from "./config.js";
+import { createReadinessPool } from "./db/readiness.js";
+import { healthRoutes } from "./routes/health.js";
 import { db, pool } from "./db/index.js";
 import { agentHosts, agentUsage, agents, channels, hosts, memberRoles, members, messages, oidcIdentities, roles, sessions, taskPosts, users } from "./db/schema.js";
 import { knowledgeEdges, knowledgeEdgeSources, knowledgeSources } from "./db/knowledge-schema.js";
@@ -177,6 +179,53 @@ integration("Postgres-backed server routes", () => {
       await exited;
     }
   }, 25_000);
+
+  it("reconnects readiness after a connected socket stops delivering PostgreSQL replies", async () => {
+    const target = new URL(databaseUrl!);
+    const sockets = new Set<Socket>();
+    let firstUpstream: Socket | undefined;
+    let connections = 0;
+    const proxy = createServer(client => {
+      const upstream = connect(Number(target.port || 5432), target.hostname);
+      connections++;
+      firstUpstream ??= upstream;
+      for (const socket of [upstream, client]) {
+        sockets.add(socket);
+        socket.on("error", () => socket.destroy());
+        socket.once("close", () => {
+          sockets.delete(socket);
+          client.destroy();
+          upstream.destroy();
+        });
+      }
+      client.pipe(upstream).pipe(client);
+    });
+    proxy.listen(0, "127.0.0.1");
+    await once(proxy, "listening");
+    const address = proxy.address();
+    if (!address || typeof address === "string") throw new Error("Database proxy did not bind.");
+    const proxied = new URL(target);
+    proxied.hostname = "127.0.0.1";
+    proxied.port = String(address.port);
+    const probe = createReadinessPool(proxied.href);
+    const server = Fastify();
+    try {
+      await server.register(healthRoutes, { checkDatabase: () => probe.query("SELECT 1") });
+      expect((await server.inject("/health")).statusCode).toBe(200);
+      firstUpstream!.pause();
+      await pool.query("SELECT 1");
+      const stalled = await Promise.all([server.inject("/health"), server.inject("/health")]);
+      expect(stalled.map(response => response.statusCode)).toEqual([503, 503]);
+      expect(connections).toBe(1);
+      expect((await server.inject("/health")).statusCode).toBe(200);
+      expect(connections).toBe(2);
+    } finally {
+      await server.close();
+      await probe.end();
+      for (const socket of sockets) socket.destroy();
+      await new Promise<void>(resolve => proxy.close(() => resolve()));
+    }
+  });
 
   it("keeps delegated role creation and grants inside the administrator’s permissions", async () => {
     const owner = { cookie: `session=${sessionSecret}` };
@@ -2139,7 +2188,15 @@ integration("Postgres-backed server routes", () => {
     const { id: channelId } = channel.json<{ id: string }>();
     const [agent] = await db.insert(agents).values({ serverId, ownerId: userId, name: "runner", role: "Quality" }).returning();
     const token = randomBytes(32).toString("base64url");
-    await db.insert(hosts).values({ ownerId: userId, machineLabel: "Execution host", tokenHash: hashSecret(token) });
+    const [hostOwner] = await db.insert(users).values({ githubId: randomUUID(), handle: "run-host-owner" }).returning();
+    const membership = await inject({ method: "POST", url: `/api/servers/${serverId}/members`,
+      headers, payload: { userId: hostOwner!.id } });
+    expect(membership.statusCode).toBe(201);
+    const { roleId } = membership.json<{ roleId: string }>();
+    const [host] = await db.insert(hosts).values({
+      ownerId: hostOwner!.id, machineLabel: "Execution host", tokenHash: hashSecret(token),
+    }).returning();
+    await db.insert(agentHosts).values({ agentId: agent!.id, hostId: host!.id });
     const tasks = `/api/channels/${channelId}/tasks`;
     const task = await inject({ method: "POST", url: tasks, headers, payload: { title: "Review the checklist" } });
     const { id: taskId } = task.json<{ id: string }>();
@@ -2162,6 +2219,31 @@ integration("Postgres-backed server routes", () => {
       await registered;
       const awaitRequest = () => nextWebSocketFrame(socket, "sandbox run request", (frame) =>
         typeof frame === "object" && frame !== null && "t" in frame && frame.t === "task.run.request");
+      const sentRuns: string[] = [];
+      socket.on("message", raw => {
+        const frame = JSON.parse(raw.toString());
+        if (frame.t === "task.run.request") sentRuns.push(frame.runId);
+      });
+      const lock = await pool.connect();
+      const restriction = (denied: number) => inject({ method: "PUT",
+        url: `/api/channels/${channelId}/role-restrictions/${roleId}`, headers, payload: { denied } });
+      try {
+        await lock.query("begin");
+        await lock.query("select id from task_posts where id = $1 for update", [taskId]);
+        const pending = Promise.resolve(start());
+        const { rows: [blocker] } = await lock.query<{ pid: number }>("select pg_backend_pid() as pid");
+        await vi.waitFor(async () => {
+          const waiting = await pool.query("select 1 from pg_stat_activity where $1 = any(pg_blocking_pids(pid))", [blocker!.pid]);
+          expect(waiting.rowCount).toBeGreaterThan(0);
+        });
+        expect((await restriction(permissions.readMessages)).statusCode).toBe(200);
+        await lock.query("commit");
+        expect((await pending).statusCode).toBe(403);
+      } finally {
+        await lock.query("rollback");
+        lock.release();
+      }
+      expect((await restriction(0)).statusCode).toBe(200);
       const waiting = awaitRequest();
       const requestId = randomUUID();
       const started = await start(requestId);
@@ -2169,6 +2251,7 @@ integration("Postgres-backed server routes", () => {
       const run = started.json<TaskRun>();
       const frame = await waiting as TaskRunRequest;
       expect(frame).toMatchObject({ runId: run.id, agent: "runner", title: "Review the checklist", requesterId: userId });
+      expect(sentRuns).toEqual([run.id]);
       const retry = await start(requestId);
       expect(retry.statusCode).toBe(200);
       expect(retry.json<TaskRun>().id).toBe(run.id);

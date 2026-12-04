@@ -181,6 +181,41 @@ describe("host client", () => {
     }
   });
 
+  it("returns large Unicode task results and accepts another run on the same socket", async () => {
+    const server = new WebSocketServer({ port: 0, maxPayload: 16 * 1024 });
+    await once(server, "listening");
+    const address = server.address();
+    if (!address || typeof address === "string") throw new Error("Test server did not bind a TCP port.");
+    const text = '界😀"\\\u0001'.repeat(2000);
+    const client = new HostClient({
+      controlPlaneUrl: new URL(`ws://127.0.0.1:${address.port}/ws`), machine: "test", agents: ["scout"], taskRuns: true,
+    }, "host-token", new SandboxRunner({ run: async () => ({ text, usage: { inputTokens: 0, outputTokens: 0 } }) }),
+    { recordTask: async () => undefined });
+    const connected = once(server, "connection");
+    const started = client.start();
+    try {
+      const [peer] = await connected as [WebSocket];
+      await once(peer, "message");
+      peer.send(JSON.stringify({ t: "host.registered", hostId: randomUUID() }));
+      for (let attempt = 0; attempt < 2; attempt++) {
+        const requestId = randomUUID();
+        const response = once(peer, "message");
+        peer.send(JSON.stringify({ t: "task.run.request", requestId, runId: randomUUID(),
+          channelId: randomUUID(), requesterId: randomUUID(), agent: "scout", title: "Review", description: "" }));
+        const [raw] = await response as [Buffer];
+        expect(raw.byteLength).toBeLessThanOrEqual(16384);
+        const frame = JSON.parse(raw.toString());
+        expect(frame).toMatchObject({ t: "task.run.response", requestId, result: { status: "succeeded" } });
+        expect(frame.result.output.length).toBeGreaterThan(0);
+        expect(text.startsWith(frame.result.output)).toBe(true);
+      }
+    } finally {
+      client.stop();
+      await started;
+      await new Promise<void>(resolve => server.close(() => resolve()));
+    }
+  });
+
   it("tells requesters when the host budget blocks their task", async () => {
     const server = new WebSocketServer({ port: 0 });
     await once(server, "listening");
