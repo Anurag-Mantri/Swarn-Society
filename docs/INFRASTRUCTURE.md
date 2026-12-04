@@ -34,7 +34,9 @@ Build the release from a reviewed commit with `pnpm install --frozen-lockfile` a
 
 Send SIGTERM when stopping the control plane and allow at least ten seconds for it to close sockets, finish collaboration stores, and release PostgreSQL connections.
 
-This Caddy example assumes Fastify listens on port 3000 on the proxy machine. Set the hostname and static build path for your release:
+For Caddy on the same machine, set `BIND_HOST=127.0.0.1` and `TRUSTED_PROXY_IPS=127.0.0.1` in the control plane. This restricts the listener to loopback and lets Fastify apply request limits to the client address that Caddy supplies. A separate proxy can use its exact source IP in the comma-separated list. With an empty list, Fastify uses the address of the direct connection. [Fastify trusted proxies](https://fastify.dev/docs/latest/Reference/Server/#trustproxy)
+
+This Caddy example uses port 3000. Set the hostname and static build path for your release.
 
 ```caddyfile
 swarmroom.example.com {

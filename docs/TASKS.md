@@ -101,4 +101,5 @@ Keep each pull request on one task or a tightly related task group.
 - [x] Add a [free and paid infrastructure guide](INFRASTRUCTURE.md).
 - [x] Expose separate process liveness and bounded PostgreSQL readiness probes.
 - [x] Close control-plane connections cleanly on SIGINT and SIGTERM.
+- [x] Apply client request limits through explicitly trusted reverse proxies.
 - [ ] Do not implement real-money transfers or a plugin marketplace first.

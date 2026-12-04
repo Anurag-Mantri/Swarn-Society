@@ -42,6 +42,7 @@ import {
 export { expireStaleHosts, flushHostStatusUpdates } from "./realtime/gateway.js";
 
 export const app = Fastify({
+  trustProxy: config.trustedProxies,
   logger: {
     serializers: {
       req: (request) => ({ method: request.method, url: request.url?.split("?")[0] }),

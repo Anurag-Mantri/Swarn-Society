@@ -1,13 +1,9 @@
 import { eq } from "drizzle-orm";
-import { spawn } from "node:child_process";
 import { once } from "node:events";
-import { createServer } from "node:net";
-import { setTimeout as wait } from "node:timers/promises";
-import { fileURLToPath } from "node:url";
 import { expect, it } from "vitest";
-import WebSocket from "ws";
 import { db } from "../db/index.js";
 import { hosts } from "../db/schema.js";
+import { withControlPlane } from "./control-plane-process.js";
 import type { ScenarioFixture } from "./fixture.js";
 import { connectWebSocket, nextWebSocketFrame } from "./websocket.js";
 
@@ -31,49 +27,48 @@ export function registerLifecycleScenarios(fixture: ScenarioFixture) {
     expect(hostResponse.statusCode).toBe(201);
     const { id, token } = hostResponse.json<{ id: string; token: string }>();
 
-    const portReservation = createServer().listen(0, "127.0.0.1");
-    await once(portReservation, "listening");
-    const address = portReservation.address();
-    portReservation.close();
-    await once(portReservation, "close");
-    if (!address || typeof address === "string") throw new Error("Could not reserve a test server port");
-    const { port } = address;
-    const child = spawn(process.execPath, ["--import", "tsx", fileURLToPath(new URL("../main.ts", import.meta.url))], {
-      env: { ...process.env, PORT: String(port) }, stdio: "ignore",
-    });
-    const exited = new Promise<{ code: number | null; signal: NodeJS.Signals | null }>((resolve, reject) => {
-      child.once("exit", (code, signal) => resolve({ code, signal }));
-      child.once("error", reject);
-    });
-    let hostSocket: WebSocket | undefined;
-    try {
-      const base = `127.0.0.1:${port}`;
-      for (let attempt = 0; attempt < 50; attempt++) {
-        if (child.exitCode !== null || child.signalCode !== null) break;
-        const response = await fetch(`http://${base}/live`, { signal: AbortSignal.timeout(500) }).catch(() => null);
-        if (response?.ok) {
-          hostSocket = await connectWebSocket(`ws://${base}/ws`);
-          break;
-        }
-        await wait(100);
-      }
-      if (!hostSocket) throw new Error("The control plane did not start");
-      const registered = nextWebSocketFrame(hostSocket, "shutdown host registration", (frame) =>
-        typeof frame === "object" && frame !== null && "t" in frame && frame.t === "host.registered");
-      hostSocket.send(JSON.stringify({ t: "host", token, machine: "shutdown fixture", agents: ["shutdown-fixture"] }));
-      expect(await registered).toMatchObject({ hostId: id });
+    await withControlPlane({}, async ({ origin, child, exited }) => {
+      const hostSocket = await connectWebSocket(`${origin.replace("http:", "ws:")}/ws`);
+      try {
+        const registered = nextWebSocketFrame(hostSocket, "shutdown host registration", (frame) =>
+          typeof frame === "object" && frame !== null && "t" in frame && frame.t === "host.registered");
+        hostSocket.send(JSON.stringify({ t: "host", token, machine: "shutdown fixture", agents: ["shutdown-fixture"] }));
+        expect(await registered).toMatchObject({ hostId: id });
 
-      const closed = once(hostSocket, "close");
-      child.kill("SIGTERM");
-      await closed;
-      expect(await exited).toEqual({ code: 0, signal: null });
-      const [host] = await db.select({ status: hosts.status, connection: hosts.connectionId })
-        .from(hosts).where(eq(hosts.id, id));
-      expect(host).toEqual({ status: "offline", connection: null });
-    } finally {
-      hostSocket?.terminate();
-      if (child.exitCode === null && child.signalCode === null) child.kill("SIGKILL");
-      await exited;
-    }
+        const closed = once(hostSocket, "close");
+        child.kill("SIGTERM");
+        await closed;
+        expect(await exited).toEqual({ code: 0, signal: null });
+        const [host] = await db.select({ status: hosts.status, connection: hosts.connectionId })
+          .from(hosts).where(eq(hosts.id, id));
+        expect(host).toEqual({ status: "offline", connection: null });
+      } finally {
+        hostSocket.terminate();
+      }
+    });
+  }, 25_000);
+
+  it("applies per-client request limits only through explicitly trusted proxy addresses", async () => {
+    const probe = async (origin: string, address: string) => {
+      const response = await fetch(`${origin}/live`, {
+        headers: { "X-Forwarded-For": address },
+        signal: AbortSignal.timeout(1000),
+      });
+      await response.body?.cancel();
+      return response.status;
+    };
+
+    const requestLimit = { HTTP_RATE_LIMIT_PER_MINUTE: "2" };
+    await withControlPlane({ ...requestLimit, TRUSTED_PROXY_IPS: "127.0.0.1" }, async ({ origin }) => {
+      expect(await probe(origin, "192.0.2.10")).toBe(200);
+      expect(await probe(origin, "192.0.2.10")).toBe(200);
+      expect(await probe(origin, "192.0.2.10")).toBe(429);
+      expect(await probe(origin, "192.0.2.11")).toBe(200);
+    });
+    await withControlPlane({ ...requestLimit, TRUSTED_PROXY_IPS: "198.51.100.20" }, async ({ origin }) => {
+      // The startup probe and both requests came from the untrusted loopback peer.
+      expect(await probe(origin, "192.0.2.10")).toBe(200);
+      expect(await probe(origin, "192.0.2.11")).toBe(429);
+    });
   }, 25_000);
 }
