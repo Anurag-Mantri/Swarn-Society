@@ -1,7 +1,7 @@
 import { channel as diagnosticsChannel } from "node:diagnostics_channel";
 import { randomUUID } from "node:crypto";
 import {
-  inboundFrameSchema, threadedHostProtocolVersion, workspaceAccessChangedCode, type TaskBidRequest, type TaskBidResponse,
+  inboundFrameSchema, maximumInboundFrameBytes, threadedHostProtocolVersion, workspaceAccessChangedCode, type TaskBidRequest, type TaskBidResponse,
   type TaskRunCancel, type TaskRunRequest, type TaskRunResponse, type VoiceGrant, type VoiceTokenRequest,
 } from "@swarmroom/protocol";
 import { and, eq, lt } from "drizzle-orm";
@@ -175,7 +175,7 @@ export const realtimeRoutes: FastifyPluginAsync = async (app) => {
     socket.on("message", (raw) => {
       let type: string | undefined;
       void (async () => {
-        if (Buffer.byteLength(raw.toString()) > 16 * 1024) {
+        if (Buffer.byteLength(raw.toString()) > maximumInboundFrameBytes) {
           socket.close(1009, "Chat frame is too large");
           return;
         }

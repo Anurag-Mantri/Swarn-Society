@@ -1,4 +1,5 @@
 import { healthResponseSchema } from "@swarmroom/protocol";
+import rateLimit from "@fastify/rate-limit";
 import Fastify from "fastify";
 import { expect, it, vi } from "vitest";
 import { healthRoutes } from "./health.js";
@@ -29,24 +30,32 @@ it("reports liveness without a database call and resumes readiness when PostgreS
   }
 });
 
-it("bounds slow readiness responses and keeps one database probe in flight", async () => {
+it("shares a pending database check across concurrent requests", async () => {
   const app = Fastify();
-  let settle: () => void = () => {};
-  const checkDatabase = vi.fn()
-    .mockReturnValueOnce(new Promise<void>((resolve) => { settle = resolve; }))
-    .mockResolvedValueOnce(undefined);
+  let finish!: () => void;
+  const checkDatabase = vi.fn(() => new Promise<void>(resolve => { finish = resolve; }));
   try {
-    await app.register(healthRoutes, { checkDatabase, timeoutMs: 25 });
-    const responses = await Promise.all([app.inject("/health"), app.inject("/health")]);
-    expect(responses.map(({ statusCode }) => statusCode)).toEqual([503, 503]);
-    expect((await app.inject("/health")).statusCode).toBe(503);
+    await app.register(healthRoutes, { checkDatabase });
+    const responses = Promise.all([app.inject("/health"), app.inject("/health")]);
+    await vi.waitFor(() => expect(checkDatabase).toHaveBeenCalledTimes(1));
+    finish();
+    expect((await responses).map(response => response.statusCode)).toEqual([200, 200]);
     expect(checkDatabase).toHaveBeenCalledTimes(1);
-    settle();
-    await new Promise<void>((resolve) => setImmediate(resolve));
-    expect((await app.inject("/health")).statusCode).toBe(200);
-    expect(checkDatabase).toHaveBeenCalledTimes(2);
   } finally {
-    settle();
+    await app.close();
+  }
+});
+
+it("keeps probes available when ordinary requests from the same address are rate-limited", async () => {
+  const app = Fastify();
+  try {
+    await app.register(rateLimit, { max: 1, timeWindow: "1 minute" });
+    app.get("/api/test", () => ({ ok: true }));
+    await app.register(healthRoutes, { checkDatabase: async () => undefined });
+    for (const path of ["/live", "/health", "/api/test"]) expect((await app.inject(path)).statusCode).toBe(200);
+    expect((await app.inject("/api/test")).statusCode).toBe(429);
+    for (const path of ["/live", "/health"]) expect((await app.inject(path)).statusCode).toBe(200);
+  } finally {
     await app.close();
   }
 });

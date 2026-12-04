@@ -8,7 +8,7 @@ import { workspaceAdminRoutes } from "./routes/workspace-admin.js";
 import { hostManagementRoutes } from "./routes/host-management.js";
 import { workspaceOidcRoutes } from "./routes/oidc.js";
 import { config } from "./config.js";
-import { pool } from "./db/index.js";
+import { createReadinessPool } from "./db/readiness.js";
 import { creditRoutes } from "./routes/credits.js";
 import { healthRoutes } from "./routes/health.js";
 import { memoryRoutes } from "./routes/memory.js";
@@ -112,4 +112,7 @@ await app.register(taskRunRoutes, taskRunConnections);
 await app.register(agentDirectoryRoutes, { isReady: isAgentReady });
 await app.register(realtimeRoutes);
 
-await app.register(healthRoutes, { checkDatabase: () => pool.query("SELECT 1") });
+const readinessPool = createReadinessPool(config.databaseUrl);
+readinessPool.on("error", () => app.log.warn("PostgreSQL closed an idle readiness connection"));
+app.addHook("onClose", async () => { await readinessPool.end(); });
+await app.register(healthRoutes, { checkDatabase: () => readinessPool.query("SELECT 1") });

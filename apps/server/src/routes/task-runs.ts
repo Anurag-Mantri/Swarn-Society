@@ -2,9 +2,9 @@ import { containsKnownSecret, startTaskRunSchema, type TaskRunCancel, type TaskR
 import { and, desc, eq, gt, sql } from "drizzle-orm";
 import type { FastifyPluginAsync, FastifyReply, FastifyRequest } from "fastify";
 import { z } from "zod";
-import { hasChannelPermission } from "../channel-access.js";
+import { hasChannelPermission, lockGrantPermissions } from "../channel-access.js";
 import { db } from "../db/index.js";
-import { agentHosts, agents, hosts, members, taskPosts, taskRuns } from "../db/schema.js";
+import { agentHosts, agents, channelRoleRestrictions, channels, hosts, members, servers, taskPosts, taskRuns } from "../db/schema.js";
 import type { HostRequestBroker, HostRequestConnection } from "../hosts/request-broker.js";
 import { permissions } from "../permissions.js";
 import { taskChannel, taskPostParams } from "../task-channel-access.js";
@@ -116,11 +116,52 @@ export const taskRunRoutes: FastifyPluginAsync<Options> = async (app, { broker, 
     const { run } = result;
     const agentName = task.agentName;
     if (result.status === 202) {
-      active.set(run.id, connection);
-      void broker.request(connection, (requestId) => ({
-        t: "task.run.request", requestId, runId: run.id, channelId: channel.id, requesterId: user.id,
-        agent: agentName, title: task.title, description: task.description.slice(0, 1600),
-      })).then(outcome => db.transaction(async tx => {
+      // The run is durable before the side effect. Hold authorization locks only until
+      // the broker synchronously queues the frame, never while waiting for a host reply.
+      const dispatch = await db.transaction(async tx => {
+        const [current] = await tx.select().from(taskPosts).where(eq(taskPosts.id, task.id)).for("share");
+        const [running] = await tx.select({ id: taskRuns.id }).from(taskRuns)
+          .where(and(eq(taskRuns.id, run.id), eq(taskRuns.status, "running"), gt(taskRuns.deadlineAt, sql`now()`))).for("update");
+        if (!running) return { status: 409, error: "This run is no longer active." } as const;
+        const fail = async (status: 403 | 409 | 503, error: string) => {
+          await tx.update(taskRuns).set({ status: "failed", finishedAt: sql`now()`, error }).where(eq(taskRuns.id, run.id));
+          return { status, error };
+        };
+        if (!current || current.channelId !== channel.id || current.resolution || current.claimedByAgentId !== agentId ||
+            containsKnownSecret(current.title) || containsKnownSecret(current.description)) {
+          return fail(409, "Task changed before dispatch. Refresh the task.");
+        }
+        const [assignment] = await tx.select({ agentOwner: agents.ownerId, name: agents.name }).from(agentHosts)
+          .innerJoin(hosts, eq(hosts.id, agentHosts.hostId)).innerJoin(agents, eq(agents.id, agentHosts.agentId))
+          .where(and(eq(agentHosts.agentId, agentId), eq(agentHosts.hostId, hostId), eq(agentHosts.enabled, true),
+            eq(agents.serverId, channel.serverId), eq(hosts.ownerId, ownerId), eq(hosts.status, "online"),
+            eq(hosts.tokenHash, tokenHash), eq(hosts.connectionId, connection.connectionId))).for("share");
+        if (!assignment) return fail(503, "The selected host is no longer available.");
+        // Parent locks block new role assignments and channel restrictions via their foreign keys.
+        // Shared locks on existing grant sources and restrictions also cover updates and removals.
+        await tx.select({ id: servers.id }).from(servers).where(eq(servers.id, channel.serverId)).for("update");
+        await tx.select({ id: channels.id }).from(channels).where(eq(channels.id, channel.id)).for("update");
+        await tx.select({ role: channelRoleRestrictions.roleId }).from(channelRoleRestrictions)
+          .where(eq(channelRoleRestrictions.channelId, channel.id)).for("share");
+        const required = new Map<string, number>();
+        required.set(ownerId, permissions.readMessages);
+        required.set(assignment.agentOwner, permissions.invokeAgents);
+        required.set(user.id, permissions.invokeAgents | permissions.sendMessages);
+        for (const [principal, mask] of required) {
+          await lockGrantPermissions(tx, channel.serverId, principal);
+          if (!await hasChannelPermission(channel, principal, mask, tx)) return fail(403, "Channel access changed before dispatch.");
+        }
+        if (current.createdBy !== user.id && assignment.agentOwner !== user.id) return fail(403, "Task ownership changed before dispatch.");
+        const live = findHost(hostId, tokenHash, connection.connectionId, assignment.name);
+        if (!live) return fail(503, "The selected host is no longer available.");
+        active.set(run.id, live);
+        return { status: 202 as const, outcome: broker.request(live, (requestId) => ({
+          t: "task.run.request", requestId, runId: run.id, channelId: channel.id, requesterId: user.id,
+          agent: assignment.name, title: current.title, description: current.description.slice(0, 1600),
+        })) };
+      });
+      if (dispatch.status !== 202) return reply.code(dispatch.status).send({ error: dispatch.error });
+      void dispatch.outcome.then(outcome => db.transaction(async tx => {
         let output: string | null = null;
         if (outcome?.status === "succeeded" && !containsKnownSecret(outcome.output)) {
           const [authorized] = await tx.select({ id: hosts.id }).from(agentHosts)
