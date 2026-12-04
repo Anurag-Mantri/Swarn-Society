@@ -6,6 +6,5 @@ coverage/
 .turbo/
 
 .svelte-kit/
-
-apps/web/test-results/
-apps/web/playwright-report/
+test-results/
+.vscode-test/

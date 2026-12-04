@@ -28,7 +28,7 @@ export default defineConfig({
       url: 'http://127.0.0.1:3000/health',
     },
     {
-      command: 'pnpm exec vite dev',
+      command: 'pnpm exec vite dev --mode browser-test',
       cwd: fileURLToPath(new URL('.', import.meta.url)),
       url: 'http://localhost:5173',
     },
