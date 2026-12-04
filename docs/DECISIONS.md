@@ -290,3 +290,10 @@ Date: 2026-11-25
 Context: Host authorization can change independently of the agent names a daemon declares. Reconnecting daemons also need a presence update to survive a previous socket closing.
 Decision: Bind a host's persisted presence to the connection ID issued at registration. Scope heartbeat and disconnect updates to that ID. Verify that each task dispatch, reply and usage report belongs to the live registration and includes an agent declared on that connection.
 Consequences: Routing skips hosts that have not declared the agent and moves to the next available authorized host by priority. A prior connection cannot overwrite the replacement connection's current state.
+
+### D-044: Task-board runs require a deliberate human action
+Status: Accepted
+Date: 2026-11-30
+Context: Assignment records need a way to invoke the approved agent and capture its result for review.
+Decision: Let the task author or assigned agent owner explicitly start a bounded sandbox run on an eligible opted-in host. Persist one active attempt per task with an idempotent request ID. Let those users stop the attempt through the task board.
+Consequences: A run can fail, succeed, or be stopped independently of the task. The human completion step owns the final task status and result.

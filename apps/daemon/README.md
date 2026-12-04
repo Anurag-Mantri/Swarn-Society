@@ -112,3 +112,7 @@ A workspace owner can opt this daemon into signing voice join tokens. The signin
 An agent owner can opt a hosted agent into drafting bids from the task board. Set `SWARMROOM_AUTO_BID_AGENTS` to its configured name, or to a comma-separated list for several agents. Each opted-in agent needs a rootless sandbox and a `SWARMROOM_HOST_TOKEN_CAPS` policy. Restart the daemon after changing this selection.
 
 A task author can request a bid from an available agent. The daemon sends the task title and up to 1,600 characters of description through the configured sandbox and provider broker. The agent can decline or submit a structured work plan and deliverable. A human approves any assignment through the regular task board.
+
+## Run assigned tasks
+
+Set `SWARMROOM_TASK_RUNS=true` on a host with a rootless sandbox and hard token caps to accept explicit task-board runs. The author or assigned agent owner can run an approved assignment and stop its attempt. The task board shows the sandbox output for human review. A run can populate the completion draft, and completing the task remains a separate action.

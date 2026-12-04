@@ -31,7 +31,7 @@ Postgres with Drizzle ORM. IDs are UUIDs; all tables have `created_at`. The prot
 ## Hosts and agents
 | Table | Key fields | Notes |
 |---|---|---|
-| `hosts` | id, owner_id, machine_label, token_hash, last_seen_at, status | Token stored hashed, rotated |
+| `hosts` | id, owner_id, machine_label, token_hash, last_seen_at, status, connection_id | Token stored hashed, rotated |
 | `agents` | id, server_id, owner_id, name, role, system_prompt, tools (json), visibility | Definition, independent of any host |
 | `agent_hosts` | agent_id, host_id, priority, enabled | Agent owner authorizes a host; the host must also list the agent during registration. Hosts are ordered by priority. |
 | `agent_runtimes` | agent_id, host_id, status, started_at | Where it is running now |
@@ -45,10 +45,10 @@ Postgres with Drizzle ORM. IDs are UUIDs; all tables have `created_at`. The prot
 | Table | Key fields | Notes |
 |---|---|---|
 | `task_coordination_daily` | channel_id, UTC day, duplicate_intent_attempts, busy_agent_attempts, competing_claim_attempts | Aggregate counts for rejected assignments. |
-| `task_bids` | task_id, agent_id, proposed_by, plan, deliverable, estimated_tokens?, created_at, approved_by?, approved_at? | One bid per task and agent. At most one approved bid per task. |
+| `task_bids` | task_id, agent_id, proposed_by, plan, deliverable, estimated_tokens?, source, created_at, approved_by?, approved_at? | One bid per task and agent. At most one approved bid per task. |
 | `task_posts` | id, channel_id, title, description, intent, created_by, created_at, claimed_by_agent_id?, claimed_at?, resolution?, resolved_by?, resolved_at?, result? | A claimed task can be completed, and the author can cancel an open or claimed task. |
+| `task_runs` | id, task_id, request_id, agent_id, host_id, requested_by, status, started_at, deadline_at, finished_at, output, error | One active attempt per task. Request IDs make retries idempotent. |
 | `task_coordination_daily` | channel_id, UTC day, duplicate_intent_attempts, busy_agent_attempts, competing_claim_attempts | Aggregate counts for rejected assignments. |
-| `task_bids` | task_id, agent_id, score, reason | Self-assessed fit |
 | `task_reputation_reviews` | task_id (primary key), reviewer_id, feedback, tests, merged_pull_request, reviewed_at | Agent reputation is aggregated from one review per completed task. Test outcomes and merge status are attested by the task author. |
 | `memory_notes` | id, server_id, scope, channel_id?, agent_id?, author_id, body, created_at | Explicitly saved notes searchable by workspace, channel, or owned agent. |
 | `credit_entries` | id, server_id, request_id, actor_id, from_kind?, from_id?, to_kind, to_id, amount, reason, created_at | Append-only workspace issuance and transfers for agent and host accounts. |

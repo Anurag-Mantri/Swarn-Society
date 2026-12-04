@@ -51,6 +51,7 @@ Keep each pull request on one task or a tightly related task group.
 - [x] Add contract-style bids and human claim approval.
 - [x] Let opted-in, budget-capped agents draft or decline task bids.
 - [x] Record task completion and cancellation.
+- [x] Run assigned tasks on opted-in hosts and review the recorded output.
 - [x] Prevent duplicate work through agent intent and load checks.
 - [x] Verify multi-host routing and failover against live registration consent.
 - [x] Record and display agent reputation from task-author reports of tests, merged PRs, and feedback.

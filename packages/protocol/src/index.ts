@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { adapterAckSchema, adapterFrames } from "./adapter-frames.js";
+import { taskRunCancelSchema, taskRunRequestSchema, taskRunResponseSchema } from "./task-runs.js";
 import { taskBidRequestSchema, taskBidResponseSchema } from "./agent-bids.js";
 import { voiceTokenRequestSchema, voiceTokenResponseSchema } from "./voice.js";
 
@@ -30,6 +31,7 @@ export const hostSchema = z.object({
   version: z.number().int().positive().optional(),
   voice: z.literal(true).optional(),
   bidAgents: z.array(text(100)).min(1).max(100).optional(),
+  taskRuns: z.literal(true).optional(),
 }).strict();
 
 export const hostHeartbeatSchema = z.object({
@@ -118,6 +120,7 @@ export const hostClientFrameSchema = z.discriminatedUnion("t", [
   replySchema,
   voiceTokenResponseSchema,
   taskBidResponseSchema,
+  taskRunResponseSchema,
   ...adapterFrames,
 ]);
 
@@ -127,6 +130,8 @@ export const hostServerFrameSchema = z.discriminatedUnion("t", [
   adapterAckSchema,
   voiceTokenRequestSchema,
   taskBidRequestSchema,
+  taskRunRequestSchema,
+  taskRunCancelSchema,
   errorSchema,
 ]);
 
@@ -139,6 +144,7 @@ export const inboundFrameSchema = z.discriminatedUnion("t", [
   replySchema,
   voiceTokenResponseSchema,
   taskBidResponseSchema,
+  taskRunResponseSchema,
   ...adapterFrames,
 ]);
 
@@ -182,3 +188,6 @@ export { containsKnownSecret } from "./secret-patterns.js";
 export { workspaceAccountIdSchema, workspacePermissions, workspaceAccessSchema, workspaceRoleSchema, workspaceMemberSchema, membershipResultSchema } from "./workspace-access.js";
 export type { WorkspaceAccess, WorkspaceMember, WorkspaceRole, ChannelRestriction } from "./workspace-access.js";
 export * from "./agent-directory.js";
+export * from "./task-runs.js";
+
+export const maximumInboundFrameBytes = 16 * 1024;

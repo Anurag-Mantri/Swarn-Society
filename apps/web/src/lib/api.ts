@@ -1,3 +1,4 @@
+import { taskRunSchema, taskRunListSchema } from '@swarmroom/protocol';
 import { workspaceAgentSchema, createdAgentSchema, agentHostSchema, assignedHostSchema, personalHostSchema, registeredHostSchema, rotatedHostSchema, revokedHostSchema } from '@swarmroom/protocol';
 import { workspaceAccessSchema, workspaceRoleSchema, workspaceMemberSchema, membershipResultSchema, channelRestrictionListSchema, channelRestrictionSchema } from '@swarmroom/protocol';
 import { taskBidCandidatesSchema, agentBidResultSchema } from '@swarmroom/protocol';
@@ -120,6 +121,12 @@ export const api = {
     post(taskPostSchema, `/api/channels/${encodeURIComponent(channelId)}/tasks/${encodeURIComponent(taskId)}/resolve`, { resolution, result }),
   taskMetrics: (channelId: string, days: string) => request(taskCoordinationMetricsSchema,
     `/api/channels/${encodeURIComponent(channelId)}/tasks/metrics?days=${encodeURIComponent(days)}`),
+  taskRuns: (channelId: string, taskId: string) =>
+    request(taskRunListSchema, `/api/channels/${encodeURIComponent(channelId)}/tasks/${encodeURIComponent(taskId)}/runs`),
+  runTask: (channelId: string, taskId: string, requestId: string) =>
+    post(taskRunSchema, `/api/channels/${encodeURIComponent(channelId)}/tasks/${encodeURIComponent(taskId)}/runs`, { requestId }),
+  cancelTaskRun: (channelId: string, taskId: string, runId: string) =>
+    post(taskRunSchema, `/api/channels/${encodeURIComponent(channelId)}/tasks/${encodeURIComponent(taskId)}/runs/${encodeURIComponent(runId)}/cancel`),
   agentReputation: (channelId: string) =>
     request(agentReputationSchema.array(), `/api/channels/${encodeURIComponent(channelId)}/tasks/reputation`),
   taskReputation: (channelId: string, taskId: string) =>

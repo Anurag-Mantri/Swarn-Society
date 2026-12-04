@@ -1,9 +1,10 @@
-import { hostClientFrameSchema, hostServerFrameSchema, threadedHostProtocolVersion, type HostServerFrame, type Task, type TaskBidRequest, type TaskBidResponse } from "@swarmroom/protocol";
+import { hostClientFrameSchema, hostServerFrameSchema, threadedHostProtocolVersion, type HostServerFrame, type Task, type TaskBidRequest, type TaskBidResponse, type TaskRunRequest, type TaskRunResponse } from "@swarmroom/protocol";
 import WebSocket from "ws";
 import type { DaemonConfig } from "./config.js";
 import { SandboxRunner } from "./sandbox/runner.js";
 import { SandboxExecutionError, type SandboxTokenUsage } from "./sandbox/runner.js";
 import { AdapterTransport, type AdapterReporter } from "./extensions/transport.js";
+import { buildRunTask, taskRunOutput } from "./tasks/run-task.js";
 import { buildBidTask, parseBidDraft } from "./tasks/bid-draft.js";
 import type { VoiceTokenIssuer } from "./voice/issuer.js";
 import type { AuditLogger } from "./audit-log.js";
@@ -18,6 +19,7 @@ export class HostClient {
   private heartbeat: ReturnType<typeof setInterval> | undefined;
   private reconnectWait: { timer: ReturnType<typeof setTimeout>; resolve: () => void } | undefined;
   private readonly activeTasks = new Set<AbortController>();
+  private readonly taskRuns = new Map<string, AbortController>();
 
   constructor(
     private readonly config: DaemonConfig,
@@ -82,6 +84,7 @@ export class HostClient {
           t: "host", token: this.token, machine: this.config.machine, agents: this.config.agents,
           version: threadedHostProtocolVersion, voice: this.voiceIssuer ? true : undefined,
           bidAgents: this.autoBidAgents.length ? this.autoBidAgents : undefined,
+          taskRuns: this.config.taskRuns ? true : undefined,
         });
         socket.send(JSON.stringify(frame));
       });
@@ -122,6 +125,8 @@ export class HostClient {
           });
           return;
         }
+        if (frame.t === "task.run.cancel") this.taskRuns.get(frame.runId)?.abort();
+        if (frame.t === "task.run.request") void this.handleTaskRun(frame, socket);
         if (frame.t === "task.bid.request") void this.handleBidRequest(frame, socket);
         if (frame.t === "task") void this.handleTask(frame, socket);
       });
@@ -201,6 +206,33 @@ export class HostClient {
       if (task) this.reportUsage(task, usage, socket);
     }
     this.send({ t: "task.bid.response", requestId: request.requestId, result }, socket);
+  }
+
+  private async handleTaskRun(request: TaskRunRequest, socket: WebSocket) {
+    let result: TaskRunResponse["result"] = { status: "failed", reason: "execution_failed" };
+    if (this.config.taskRuns && this.config.agents.includes(request.agent) && !this.taskRuns.has(request.runId)) {
+      const controller = new AbortController();
+      this.taskRuns.set(request.runId, controller);
+      this.activeTasks.add(controller);
+      let task: Task | undefined;
+      let usage: SandboxTokenUsage | undefined;
+      try {
+        task = buildRunTask(request);
+        const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(48_000)]);
+        const response = await this.runAudited(task, signal, (recorded) => { usage = recorded; });
+        const output = taskRunOutput(request.requestId, response.text);
+        if (!signal.aborted && output) result = { status: "succeeded", output };
+      } catch (problem) {
+        if (problem instanceof SandboxExecutionError && problem.budgetExceeded) {
+          result = { status: "failed", reason: "budget_limit" };
+        }
+      } finally {
+        this.taskRuns.delete(request.runId);
+        this.activeTasks.delete(controller);
+      }
+      if (task) this.reportUsage(task, usage, socket);
+    }
+    this.send({ t: "task.run.response", requestId: request.requestId, result }, socket);
   }
 
   private abortActiveTasks(): void {

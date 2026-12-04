@@ -29,6 +29,9 @@ async function main(): Promise<void> {
   const sandbox = sandboxConfig && broker
     ? await createPodmanSandboxBackend(sandboxConfig, broker)
     : undefined;
+  if (config.taskRuns && (!sandbox || !hostTokenPolicies.size)) {
+    throw new Error("Task-board runs require the configured rootless sandbox and hard token caps.");
+  }
   const autoBidAgents = loadAutoBidAgents(process.env, config.agents, hostTokenPolicies);
   if (autoBidAgents.length && !sandbox) throw new Error("Automatic bids require the configured rootless sandbox.");
   const fileAdapter = loadFileAdapterConfig(process.env.SWARMROOM_FILE_ADAPTER);
