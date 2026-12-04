@@ -1,4 +1,4 @@
-import { auditPageSchema, creditAccountPageSchema, creditLedgerSchema, workspaceSnapshotBranch, type TaskBidRequest, type TaskRun, type TaskRunRequest, type VoiceTokenRequest } from "@swarmroom/protocol";
+import { auditPageSchema, creditAccountPageSchema, creditLedgerSchema, hostExtensionApprovalRecordSchema, workspaceSnapshotBranch, type TaskBidRequest, type TaskRun, type TaskRunRequest, type VoiceTokenRequest } from "@swarmroom/protocol";
 import Fastify, { type InjectOptions } from "fastify";
 import cookiePlugin from "@fastify/cookie";
 import { connect, createServer, type Socket } from "node:net";
@@ -2347,7 +2347,9 @@ integration("Postgres-backed server routes", () => {
     expect((await inject({
       method: "PUT", url: approvalPath, headers, payload: { capabilities: ["resource.read"] },
     })).statusCode).toBe(200);
-    expect((await inject({ url: approvalsPath, headers })).json()).toEqual([
+    const approvals = await inject({ url: approvalsPath, headers });
+    expect(approvals.headers["cache-control"]).toBe("no-store");
+    expect(hostExtensionApprovalRecordSchema.array().parse(approvals.json())).toEqual([
       expect.objectContaining({ hostId, manifestId, approvedBy: userId, capabilities: ["resource.read"] }),
     ]);
     const revised = await inject({

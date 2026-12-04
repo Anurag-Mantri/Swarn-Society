@@ -1,4 +1,4 @@
-import { extensionManifestRecordSchema, type ExtensionManifest } from '@swarmroom/protocol';
+import { extensionManifestRecordSchema, hostExtensionApprovalRecordSchema, type ExtensionCapability, type ExtensionManifest } from '@swarmroom/protocol';
 import { auditPageSchema, creditAccountPageSchema, creditLedgerSchema, type CreditAccount, type CreditEntryInput } from '@swarmroom/protocol';
 import { taskRunSchema, taskRunListSchema } from '@swarmroom/protocol';
 import { workspaceAgentSchema, createdAgentSchema, agentHostSchema, assignedHostSchema, personalHostSchema, registeredHostSchema, rotatedHostSchema, revokedHostSchema } from '@swarmroom/protocol';
@@ -93,6 +93,27 @@ export const api = {
     if (record.serverId !== workspaceId) throw new Error('The server returned an invalid manifest record.');
     return record;
   },
+  extensionApprovals: async (hostId: string, signal: AbortSignal) => {
+    const approvals = await request(hostExtensionApprovalRecordSchema.array(), `/api/hosts/${encodeURIComponent(hostId)}/extensions`, { signal });
+    if (approvals.some((record) => record.hostId !== hostId)) {
+      throw new Error('The server returned an invalid host approval list.');
+    }
+    return approvals;
+  },
+  approveExtension: async (hostId: string, manifestId: string, capabilities: ExtensionCapability[]) => {
+    const approval = await request(hostExtensionApprovalRecordSchema,
+      `/api/hosts/${encodeURIComponent(hostId)}/extensions/${encodeURIComponent(manifestId)}/approval`,
+      { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ capabilities }) },
+    );
+    if (approval.hostId !== hostId || approval.manifestId !== manifestId) {
+      throw new Error('The server returned an invalid host approval.');
+    }
+    return approval;
+  },
+  revokeExtensionApproval: (hostId: string, manifestId: string) =>
+    request(z.undefined(), `/api/hosts/${encodeURIComponent(hostId)}/extensions/${encodeURIComponent(manifestId)}/approval`, {
+      method: 'DELETE',
+    }),
   workspaceRoles: (workspaceId: string) =>
     request(workspaceRoleSchema.array(), `/api/servers/${encodeURIComponent(workspaceId)}/roles`),
   createRole: (workspaceId: string, name: string, permissions: number) =>

@@ -59,7 +59,7 @@ export const extensionManifestRoutes: FastifyPluginAsync = async (app) => {
     if (!params.success) return reply.code(400).send({ error: "Provide a valid host ID." });
     const { hostId } = params.data;
     if (!await ownedHost(hostId, user.id)) return reply.code(404).send({ error: "Host not found." });
-    return reply.send(await db.select().from(hostExtensionApprovals).where(eq(hostExtensionApprovals.hostId, hostId)));
+    return reply.header("Cache-Control", "no-store").send(await db.select().from(hostExtensionApprovals).where(eq(hostExtensionApprovals.hostId, hostId)));
   });
 
   app.put(path, async (request, reply) => {

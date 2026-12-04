@@ -52,6 +52,8 @@ Adapters need explicit tests before a manifest is enabled for a server.
 
 Open **Extensions** to inspect registered manifest versions and copy the manifest ID for host setup. Workspace members with agent management permission can open **Register a manifest**, select a JSON file, and review the requested capabilities and resource types before choosing **Register version**.
 
+To approve a version for your host, expand that version, choose **Manage host approval**, and select one of your registered hosts. Select the capabilities you consent to and save the approval. Use **Revoke host approval** to withdraw consent for that version.
+
 ## Registration and approval API
 
 - `GET /api/servers/:serverId/extensions` lists registered versions for workspace members with read access.

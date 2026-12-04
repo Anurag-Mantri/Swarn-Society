@@ -194,6 +194,8 @@ Task routing requires an authorized agent-host assignment, a live token-bound co
 
 `GET /api/servers/:serverId/extensions` returns records containing `id, serverId, registeredBy, slug, version, manifest, createdAt` to workspace members with read access. `POST` on the same path accepts a manifest and returns the immutable registered version. Registration requires agent management permission. Duplicate versions return HTTP 409.
 
+`GET /api/hosts/:hostId/extensions` returns the host owner's approvals, with `hostId, manifestId, approvedBy, approvedAt, capabilities`. `PUT /api/hosts/:hostId/extensions/:manifestId/approval` saves a subset of the capabilities declared by that version. `DELETE` on the approval path withdraws consent for the selected version. Host ownership is required to read or change approvals. Saving also requires workspace read access.
+
 ## Host-owned adapter sessions
 
 | Frame | Fields |

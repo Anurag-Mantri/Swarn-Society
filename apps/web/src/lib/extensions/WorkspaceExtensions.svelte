@@ -2,9 +2,11 @@
   import { onDestroy, onMount } from 'svelte';
   import { extensionManifestSchema, type ExtensionManifest, type ExtensionManifestRecord } from '@swarmroom/protocol';
   import { api } from '$lib/api';
+  import HostExtensionApproval from './HostExtensionApproval.svelte';
   import ManifestDetails from './ManifestDetails.svelte';
 
   let { workspaceId, canManage }: { workspaceId: string; canManage: boolean } = $props();
+  let approvalManifestId = $state<string | null>(null);
   let records = $state<ExtensionManifestRecord[]>([]);
   let manifest = $state<ExtensionManifest | null>(null);
   let selectedFile = $state<HTMLInputElement>();
@@ -130,6 +132,13 @@
           <details>
             <summary><strong>{record.manifest.name}</strong> <span>v{record.version}</span></summary>
             <ManifestDetails manifest={record.manifest} id={record.id} />
+            <button type="button" aria-expanded={approvalManifestId === record.id}
+              onclick={() => { approvalManifestId = approvalManifestId === record.id ? null : record.id; }}>
+              {approvalManifestId === record.id ? 'Hide host approval' : 'Manage host approval'}
+            </button>
+            {#if approvalManifestId === record.id}
+              <HostExtensionApproval {record} />
+            {/if}
           </details>
         </li>
       {/each}
