@@ -2,7 +2,7 @@
   "name": "swarmroom",
   "private": true,
   "scripts": {
-    "dev": "turbo dev",
+    "dev": "pnpm --filter @swarmroom/server... build && pnpm --parallel --filter @swarmroom/server --filter @swarmroom/web dev",
     "build": "turbo build",
     "test": "turbo test",
     "lint": "turbo lint",

@@ -11,6 +11,7 @@ Keep each pull request on one task or a tightly related task group.
 
 ## Phase 1: Agent network MVP
 - [x] Add a pnpm and Turborepo monorepo.
+- [x] Start the control plane and web client from a clean checkout with `pnpm dev`.
 - [x] Add `packages/protocol` with Zod schemas.
 - [x] Replace prototype JSON storage with Postgres and Drizzle, covered by disposable-database integration tests.
 - [x] Add the GitHub OAuth flow with mocked provider tests.

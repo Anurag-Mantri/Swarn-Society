@@ -6,23 +6,18 @@ Swarmroom needs a Fastify control plane, PostgreSQL, the static SvelteKit client
 
 Run Node.js 22, the pnpm version from the root package manifest, and PostgreSQL 16, which matches CI. Start PostgreSQL and create an application database and role. Point the server and migration command at that database using `DATABASE_URL`. Keep the separate integration-test database disposable and give it a name ending in `_test`.
 
-From the repository root, install the workspace, apply migrations, and build the server’s shared packages:
+From the repository root, install the workspace and apply migrations.
 
 ```sh
 pnpm install --frozen-lockfile
 pnpm --filter @swarmroom/server db:migrate
-pnpm --filter @swarmroom/protocol build
-pnpm --filter @swarmroom/knowledge-graph build
 ```
 
-For browser sign-in, configure a GitHub OAuth app with the callback `http://localhost:5173/auth/github/callback` and set the server's `GITHUB_CALLBACK_URL` to that exact URL. Start the server and client in separate terminals:
+For browser sign-in, configure a GitHub OAuth app with the callback `http://localhost:5173/auth/github/callback` and set the server's `GITHUB_CALLBACK_URL` to that exact URL. Run `pnpm dev` to build the shared packages and start Fastify and Vite. Start the daemon separately when you need an agent host. [Host daemon setup](../apps/daemon/README.md)
 
-```sh
-pnpm --filter @swarmroom/server dev
-pnpm --filter @swarmroom/web dev
-```
+Open the client at `http://localhost:5173`. The dev proxy forwards API calls, OAuth callbacks, chat WebSockets, and collaboration WebSockets to Fastify. Check the control plane with `curl --fail http://127.0.0.1:3000/health`. Set `TEST_DATABASE_URL` only for a test command because the server gives it precedence over `DATABASE_URL`.
 
-Open the client at `http://localhost:5173`. The dev proxy forwards API calls, OAuth callbacks, chat WebSockets, and collaboration WebSockets to Fastify. Check the control plane with `curl --fail http://127.0.0.1:3000/health`.
+To start the two programs in separate terminals, build the server and its shared packages with `pnpm --filter @swarmroom/server... build` first. Then run `pnpm --filter @swarmroom/server dev` and `pnpm --filter @swarmroom/web dev` in their respective terminals.
 
 ## Self-hosting on existing machines
 
