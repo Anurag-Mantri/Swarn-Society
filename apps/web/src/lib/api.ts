@@ -1,3 +1,4 @@
+import { channelUnreadSchema, channelReadAckSchema } from '@swarmroom/protocol';
 import { voiceJoinSchema, voiceSettingsSchema, voiceHostSelectionSchema } from '@swarmroom/protocol';
 import { agentReputationSchema, taskReputationStateSchema, taskReputationReviewSchema, type TaskReputationInput } from '@swarmroom/protocol';
 import { knowledgeExtractionInputSchema, knowledgeProposalImportResultSchema, type KnowledgeProposalFile } from '@swarmroom/protocol';
@@ -55,6 +56,10 @@ export const api = {
   createWorkspace: (name: string) => post(workspace, '/api/servers', { name }),
   createChannel: (workspaceId: string, name: string, kind: ChannelKind) =>
     post(channel, `/api/servers/${encodeURIComponent(workspaceId)}/channels`, { name, kind }),
+  unreadChannels: (serverId: string) =>
+    request(channelUnreadSchema.array(), `/api/servers/${encodeURIComponent(serverId)}/unread`),
+  markChannelRead: (channelId: string, messageId: string) =>
+    post(channelReadAckSchema, `/api/channels/${encodeURIComponent(channelId)}/read`, { messageId }),
   messages: (channelId: string, threadId?: string) => request(message.array(),
     `/api/channels/${encodeURIComponent(channelId)}/messages${threadId ? `?threadId=${encodeURIComponent(threadId)}` : ''}`
   ),
