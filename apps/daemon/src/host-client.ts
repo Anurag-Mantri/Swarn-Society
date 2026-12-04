@@ -4,7 +4,7 @@ import type { DaemonConfig } from "./config.js";
 import { SandboxRunner } from "./sandbox/runner.js";
 import { SandboxExecutionError, type SandboxTokenUsage } from "./sandbox/runner.js";
 import { AdapterTransport, type AdapterReporter } from "./extensions/transport.js";
-import { buildRunTask } from "./tasks/run-task.js";
+import { buildRunTask, taskRunOutput } from "./tasks/run-task.js";
 import { buildBidTask, parseBidDraft } from "./tasks/bid-draft.js";
 import type { VoiceTokenIssuer } from "./voice/issuer.js";
 import type { AuditLogger } from "./audit-log.js";
@@ -220,7 +220,7 @@ export class HostClient {
         task = buildRunTask(request);
         const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(48_000)]);
         const response = await this.runAudited(task, signal, (recorded) => { usage = recorded; });
-        const output = response.text.trim().slice(0, 8000);
+        const output = taskRunOutput(request.requestId, response.text);
         if (!signal.aborted && output) result = { status: "succeeded", output };
       } catch (problem) {
         if (problem instanceof SandboxExecutionError && problem.budgetExceeded) {
