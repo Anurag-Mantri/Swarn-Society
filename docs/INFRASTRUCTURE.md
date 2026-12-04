@@ -30,6 +30,8 @@ To start the two programs in separate terminals, build the server and its shared
 
 Build the release from a reviewed commit with `pnpm install --frozen-lockfile` and `pnpm build`. Apply migrations before starting `pnpm --filter @swarmroom/server start`. Serve `apps/web/dist` and route the application paths under one HTTPS origin. Restrict direct access to Fastify and PostgreSQL through the network firewall. Set `NODE_ENV=production` for secure session cookies and make the OAuth callback use the public HTTPS origin.
 
+`HTTP_RATE_LIMIT_PER_MINUTE` sets the HTTP request limit per source address, with a default of 100.
+
 Send SIGTERM when stopping the control plane and allow at least ten seconds for it to close sockets, finish collaboration stores, and release PostgreSQL connections.
 
 This Caddy example assumes Fastify listens on port 3000 on the proxy machine. Set the hostname and static build path for your release:

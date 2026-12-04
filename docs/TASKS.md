@@ -82,6 +82,7 @@ Keep each pull request on one task or a tightly related task group.
 - [x] Add LiveKit voice channels.
 - [x] Show unread channel notifications and persist read positions.
 - [x] Add extension manifests and host approval.
+- [x] Browse and register extension manifest versions in the web client.
 - [x] Add the adapter register/session/snapshot protocol.
 - [x] Add Zod schemas for every adapter message.
 - [x] Add one manual adapter for a local file-based app.

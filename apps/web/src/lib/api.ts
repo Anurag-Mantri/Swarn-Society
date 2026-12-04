@@ -1,3 +1,4 @@
+import { extensionManifestRecordSchema, type ExtensionManifest } from '@swarmroom/protocol';
 import { auditPageSchema, creditAccountPageSchema, creditLedgerSchema, type CreditAccount, type CreditEntryInput } from '@swarmroom/protocol';
 import { taskRunSchema, taskRunListSchema } from '@swarmroom/protocol';
 import { workspaceAgentSchema, createdAgentSchema, agentHostSchema, assignedHostSchema, personalHostSchema, registeredHostSchema, rotatedHostSchema, revokedHostSchema } from '@swarmroom/protocol';
@@ -81,6 +82,16 @@ export const api = {
       throw new Error('The server returned an invalid credit ledger.');
     }
     return ledger;
+  },
+  extensions: async (workspaceId: string, signal: AbortSignal) => {
+    const records = await request(extensionManifestRecordSchema.array(), `/api/servers/${encodeURIComponent(workspaceId)}/extensions`, { signal });
+    if (records.some((record) => record.serverId !== workspaceId)) throw new Error('The server returned an invalid extension registry.');
+    return records;
+  },
+  registerExtension: async (workspaceId: string, manifest: ExtensionManifest) => {
+    const record = await post(extensionManifestRecordSchema, `/api/servers/${encodeURIComponent(workspaceId)}/extensions`, manifest);
+    if (record.serverId !== workspaceId) throw new Error('The server returned an invalid manifest record.');
+    return record;
   },
   workspaceRoles: (workspaceId: string) =>
     request(workspaceRoleSchema.array(), `/api/servers/${encodeURIComponent(workspaceId)}/roles`),
