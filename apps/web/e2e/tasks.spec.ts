@@ -129,3 +129,45 @@ test('delegates subtasks up to the depth limit and handles a stale board', async
   await page.getByRole('button', { name: 'Post subtask' }).click();
   await expect(page.getByRole('alert')).toContainText('delegation depth limit');
 });
+
+test('requests an agent bid and requires the author to approve it', async ({ signIn, database }) => {
+  const { page } = await signIn('bid-inviter');
+  const { tasks, base } = await taskWorkspace(page);
+  const agent = await write<{ id: string }>(page.request, base + '/agents', { name: 'delegate' });
+  const task = await write<{ id: string }>(page.request, tasks, { title: 'Prepare draft' });
+  const bids = tasks + '/' + task.id + '/bids';
+  const path = '**' + bids + '/suggest';
+  let response: 'invalid' | 'decline' | 'unavailable' | 'propose' = 'invalid';
+  await page.route(path, async route => {
+    if (route.request().method() === 'GET') {
+      return route.fulfill({ json: response === 'invalid' ? [{ id: 'bad' }] : [{ id: agent.id, name: 'delegate', role: 'writer' }] });
+    }
+    expect(route.request().postDataJSON()).toEqual({ agentId: agent.id });
+    if (response === 'unavailable') return route.fulfill({ status: 409, json: { error: 'Agent unavailable.' } });
+    if (response !== 'propose') return route.fulfill({ json: response === 'invalid' ? { bid: false } : { bid: null } });
+    const bid = await write<{ id: string }>(page.request, bids, { agentId: agent.id, plan: 'Draft', deliverable: 'Notes' });
+    await database.query("update task_bids set source = 'agent' where id = $1", [bid.id]);
+    return route.fulfill({ json: { bid: { ...bid, source: 'agent' } } });
+  });
+  await page.goto('/');
+  await page.getByRole('button', { name: 'View bids' }).click();
+  await expect(page.getByRole('alert')).toContainText('unexpected response');
+  response = 'decline';
+  await page.reload();
+  await page.getByRole('button', { name: 'View bids' }).click();
+  await page.getByLabel('Agent to invite').selectOption(agent.id);
+  const request = page.getByRole('button', { name: 'Request agent bid' });
+  await request.click();
+  await expect(page.getByText('The agent declined to bid.')).toBeVisible();
+  response = 'invalid';
+  await request.click();
+  await expect(page.getByRole('alert')).toContainText('unexpected response');
+  response = 'unavailable';
+  await request.click();
+  await expect(page.getByRole('alert')).toContainText('Agent unavailable');
+  response = 'propose';
+  await request.click();
+  await expect(page.getByText('Agent-generated bid')).toBeVisible();
+  await page.getByRole('button', { name: 'Approve delegate' }).click();
+  await expect(page.getByText('Claimed by delegate')).toBeVisible();
+});

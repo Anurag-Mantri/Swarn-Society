@@ -1,3 +1,4 @@
+import { taskBidCandidatesSchema, agentBidResultSchema } from '@swarmroom/protocol';
 import { channelUnreadSchema, channelReadAckSchema } from '@swarmroom/protocol';
 import { voiceJoinSchema, voiceSettingsSchema, voiceHostSelectionSchema } from '@swarmroom/protocol';
 import { agentReputationSchema, taskReputationStateSchema, taskReputationReviewSchema, type TaskReputationInput } from '@swarmroom/protocol';
@@ -75,6 +76,12 @@ export const api = {
     post(taskPostSchema, `/api/channels/${encodeURIComponent(channelId)}/tasks/${encodeURIComponent(taskId)}/claim`, { agentId }),
   taskBids: (channelId: string, taskId: string) =>
     request(taskBidSchema.array(), `/api/channels/${encodeURIComponent(channelId)}/tasks/${encodeURIComponent(taskId)}/bids`),
+  taskBidCandidates: (channelId: string, taskId: string) =>
+    request(taskBidCandidatesSchema, `/api/channels/${encodeURIComponent(channelId)}/tasks/${encodeURIComponent(taskId)}/bids/suggest`),
+  requestAgentBid: (channelId: string, taskId: string, agentId: string) =>
+    post(agentBidResultSchema,
+      `/api/channels/${encodeURIComponent(channelId)}/tasks/${encodeURIComponent(taskId)}/bids/suggest`, { agentId }
+    ),
   placeBid: (channelId: string, taskId: string, bid: TaskBidInput) =>
     post(taskBidSchema, `/api/channels/${encodeURIComponent(channelId)}/tasks/${encodeURIComponent(taskId)}/bids`, bid),
   approveBid: (channelId: string, taskId: string, bidId: string) =>

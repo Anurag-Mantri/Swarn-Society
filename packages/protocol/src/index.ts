@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { adapterAckSchema, adapterFrames } from "./adapter-frames.js";
+import { taskBidRequestSchema, taskBidResponseSchema } from "./agent-bids.js";
 import { voiceTokenRequestSchema, voiceTokenResponseSchema } from "./voice.js";
 
 const text = (max: number) => z.string().trim().min(1).max(max);
@@ -27,6 +28,7 @@ export const hostSchema = z.object({
   agents: z.array(text(100)).min(1).max(100),
   version: z.number().int().positive().optional(),
   voice: z.literal(true).optional(),
+  bidAgents: z.array(text(100)).min(1).max(100).optional(),
 }).strict();
 
 export const hostHeartbeatSchema = z.object({
@@ -114,6 +116,7 @@ export const hostClientFrameSchema = z.discriminatedUnion("t", [
   agentUsageSchema,
   replySchema,
   voiceTokenResponseSchema,
+  taskBidResponseSchema,
   ...adapterFrames,
 ]);
 
@@ -122,6 +125,7 @@ export const hostServerFrameSchema = z.discriminatedUnion("t", [
   hostRegisteredSchema,
   adapterAckSchema,
   voiceTokenRequestSchema,
+  taskBidRequestSchema,
   errorSchema,
 ]);
 
@@ -133,6 +137,7 @@ export const inboundFrameSchema = z.discriminatedUnion("t", [
   messageSchema,
   replySchema,
   voiceTokenResponseSchema,
+  taskBidResponseSchema,
   ...adapterFrames,
 ]);
 
@@ -170,3 +175,6 @@ export * from "./voice.js";
 export { workspaceSsoIdSchema } from "./workspace-sso.js";
 export { markChannelReadSchema, channelUnreadSchema, channelReadAckSchema } from "./notifications.js";
 export type { ChannelUnread } from "./notifications.js";
+export { taskBidCandidatesSchema, agentBidResultSchema } from "./agent-bids.js";
+export type { TaskBidCandidate, TaskBidRequest, TaskBidResponse } from "./agent-bids.js";
+export { containsKnownSecret } from "./secret-patterns.js";
