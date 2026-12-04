@@ -14,6 +14,8 @@ Connection roles are decided by the first message: `hello` makes a **user** conn
 
 `GET /api/servers/:serverId/members` returns each member's ID, handle, and assigned role IDs. It requires member management permission. The client uses the existing role, member grant, and channel restriction endpoints for edits.
 
+`POST /api/servers/:serverId/roles` creates a role from permissions the caller holds. `POST /api/servers/:serverId/members` grants an assignable role only when the caller holds every permission in it. An explicit role assignment requires both role and member management permissions. The built-in Owner role cannot be granted. Workspace ownership is read from the workspace record.
+
 ## Agents and hosts
 
 `GET /api/servers/:serverId/agents` lists visible agent definitions and their connected host counts. A connected host needs an enabled assignment, workspace membership, and the agent in its current registration.

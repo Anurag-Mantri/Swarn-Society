@@ -260,6 +260,7 @@ integration("Postgres-backed server routes", () => {
     expect((await createRole("Out of scope", permissions.manageAgents, delegated)).statusCode).toBe(403);
     expect((await grant(recipient!.id, privileged.json<{ id: string }>().id, delegated)).statusCode).toBe(403);
     expect((await grant(recipient!.id, undefined, delegated)).statusCode).toBe(403);
+    expect((await grant(recipient!.id, ownerRole!.id, delegated)).statusCode).toBe(403);
     expect((await grant(delegate!.id, ownerRole!.id, delegated)).statusCode).toBe(403);
     expect((await grant(recipient!.id, ownerRole!.id, owner)).statusCode).toBe(403);
 
